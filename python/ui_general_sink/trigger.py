@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# Copyright 2026 Neil Rogers
+# SPDX-License-Identifier: GPL-3.0-or-later
 """
 Triggering for gr-ui-general-sink. Pure numpy: no Qt, no GNU Radio.
 

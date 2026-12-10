@@ -34,6 +34,7 @@ First release of **QT GUI General Sink**, an analyzer-style Qt GUI sink for GNU 
 - Run / Single / Stop buttons with status readout; draggable trigger-level line.
 
 ### Other
+- Licensed under GPL-3.0-or-later.
 - `GeneralPlot` widget usable without GNU Radio; `TraceProcessor` and `StreamTrigger`
   are pure numpy.
 - Examples: time demo, spectrum analyzer, trigger demo.

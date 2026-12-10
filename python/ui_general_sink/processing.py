@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# Copyright 2026 Neil Rogers
+# SPDX-License-Identifier: GPL-3.0-or-later
 """
 Trace processing for gr-ui-general-sink: what turns raw input into the curves
 that get plotted. No Qt and no GNU Radio, so it is easy to test and reuse.

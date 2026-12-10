@@ -1,3 +1,5 @@
+# Copyright 2026 Neil Rogers
+# SPDX-License-Identifier: GPL-3.0-or-later
 """
 gr-ui-general-sink: a signal analyzer-style Qt GUI sink with flexible input
 interpretation, a general X axis, editable labels and markers.

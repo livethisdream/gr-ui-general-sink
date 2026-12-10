@@ -1,3 +1,6 @@
+# Copyright 2026 Neil Rogers
+# SPDX-License-Identifier: GPL-3.0-or-later
+
 GR_PYTHON_INSTALL(
     FILES
     __init__.py
