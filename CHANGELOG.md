@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## v0.2.0 (2026-12-10)
 
 ### Side panel
 - Controls, marker toggles and readouts moved to a side panel on the right of the plot,

@@ -109,8 +109,8 @@ Found in GRC under **Core → UI**.
 
 ## Install
 
-Latest release: **v0.1.0** (see [CHANGELOG.md](CHANGELOG.md)). To install a release,
-check out its tag first: `git checkout v0.1.0`.
+Latest release: **v0.2.0** (see [CHANGELOG.md](CHANGELOG.md)). To install a release,
+check out its tag first: `git checkout v0.2.0`.
 
 ```bash
 sudo apt install python3-pyqtgraph
