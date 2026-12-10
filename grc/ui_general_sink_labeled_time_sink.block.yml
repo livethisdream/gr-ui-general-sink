@@ -1,0 +1,113 @@
+id: ui_general_sink_labeled_time_sink
+label: QT GUI Labeled Time Sink
+category: '[Core]/UI'
+flags: [ python ]
+
+parameters:
+-   id: type
+    label: Type
+    dtype: enum
+    default: float
+    options: [float, complex]
+    option_labels: [Float, Complex]
+    hide: part
+-   id: name
+    label: Title
+    dtype: string
+    default: '""'
+    hide: part
+-   id: size
+    label: Number of Points
+    dtype: int
+    default: '1024'
+-   id: samp_rate
+    label: Sample Rate
+    dtype: real
+    default: samp_rate
+-   id: xlabel
+    label: X Label
+    dtype: string
+    default: Time
+-   id: xunits
+    label: X Units
+    dtype: string
+    default: s
+-   id: ylabel
+    label: Y Label
+    dtype: string
+    default: Amplitude
+-   id: yunits
+    label: Y Units
+    dtype: string
+    default: '""'
+-   id: ymin
+    label: Y min
+    dtype: real
+    default: '-1'
+-   id: ymax
+    label: Y max
+    dtype: real
+    default: '1'
+-   id: autoscale
+    label: Autoscale Y
+    dtype: bool
+    default: 'False'
+    options: ['True', 'False']
+    option_labels: ['Yes', 'No']
+-   id: update_time
+    label: Update Period (s)
+    dtype: real
+    default: '0.10'
+-   id: grid
+    label: Grid
+    dtype: bool
+    default: 'True'
+    options: ['True', 'False']
+    option_labels: ['Yes', 'No']
+    hide: part
+-   id: nconnections
+    label: Number of Inputs
+    dtype: int
+    default: '1'
+    hide: part
+-   id: gui_hint
+    label: GUI Hint
+    dtype: gui_hint
+    hide: part
+
+inputs:
+-   domain: stream
+    dtype: ${ type }
+    multiplicity: ${ nconnections }
+
+asserts:
+- ${ nconnections > 0 }
+- ${ size > 1 }
+- ${ samp_rate > 0 }
+
+templates:
+    imports: from gnuradio import ui_general_sink
+    callbacks:
+    - set_xlabel(${xlabel}, ${xunits})
+    - set_ylabel(${ylabel}, ${yunits})
+    - set_y_axis(${ymin}, ${ymax})
+    - set_samp_rate(${samp_rate})
+    - set_update_time(${update_time})
+    make: |-
+        <%
+            win = 'self._%s_win'%id
+        %>\
+        ui_general_sink.labeled_time_sink(
+            itype='${type}', size=${size}, samp_rate=${samp_rate}, name=${name},
+            xlabel=${xlabel}, xunits=${xunits}, ylabel=${ylabel}, yunits=${yunits},
+            ymin=${ymin}, ymax=${ymax}, autoscale=${autoscale},
+            update_time=${update_time}, grid=${grid}, nconnections=${nconnections})
+        ${win} = self.${id}.widget
+        ${gui_hint() % win}
+
+documentation: |-
+    Streaming time-domain sink with editable axis labels.
+    Runtime: double-click an axis (or right-click > Edit X/Y label...).
+    Enter "Label [units]" to set units; pyqtgraph auto-scales SI prefixes (s -> ms, us).
+
+file_format: 1

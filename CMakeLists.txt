@@ -1,0 +1,11 @@
+cmake_minimum_required(VERSION 3.8)
+project(gr-ui_general_sink LANGUAGES CXX C)
+
+# Python-only OOT module: GNU Radio supplies GrPython (GR_PYTHON_DIR etc.)
+find_package(Gnuradio "3.10" REQUIRED)
+include(GrPython)
+
+enable_testing()
+
+add_subdirectory(python/ui_general_sink)
+add_subdirectory(grc)

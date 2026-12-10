@@ -1,0 +1,72 @@
+# gr-ui-general-sink
+
+Qt GUI sinks for GNU Radio 3.10+ with **editable axis labels**.
+
+## Blocks
+
+### QT GUI Labeled Time Sink
+A streaming (scrolling) time-domain sink, similar to the stock QT GUI Time Sink, where the
+X and Y axis labels and units can be changed:
+
+- **In GRC:** X Label / X Units / Y Label / Y Units parameters. Units get automatic SI
+  prefixes (`s` → `ms`, `µs`).
+- **Live from the flowgraph:** set any label field to a variable (e.g. a QT GUI Entry) and
+  the plot updates when the variable changes.
+- **At runtime:** double-click an axis, or right-click the plot → *Edit X/Y label…*.
+  Enter `Voltage [mV]` to set the label and units together.
+
+Also supports float or complex input (complex plots Re/Im), multiple inputs, autoscale or
+fixed Y range, adjustable update period, and GUI Hint placement.
+
+Found in GRC under **Core → UI**.
+
+## Install
+
+```bash
+sudo apt install python3-pyqtgraph
+git clone https://github.com/livethisdream/gr-ui-general-sink.git
+cd gr-ui-general-sink
+mkdir build && cd build
+cmake ..
+make
+sudo make install
+sudo ldconfig
+```
+
+If `cmake` picks up the wrong Python, add `-DPYTHON_EXECUTABLE=$(which python3)`.
+
+When installing to `/usr/local`, make sure GNU Radio can see it, e.g.
+`export PYTHONPATH=/usr/local/lib/python3/dist-packages:$PYTHONPATH` (check the exact
+path printed by `make install`).
+
+## Test
+
+```bash
+cd build
+ctest --output-on-failure
+```
+
+## Example
+
+`examples/labeled_time_sink_demo.grc`: a complex tone into the sink, with QT GUI Entry
+boxes that rename the Y axis live.
+
+## Python API
+
+```python
+from gnuradio import ui_general_sink
+
+sink = ui_general_sink.labeled_time_sink(
+    itype="float", size=1024, samp_rate=32e3, name="My Plot",
+    xlabel="Time", xunits="s", ylabel="Amplitude", yunits="V",
+    ymin=-1, ymax=1, autoscale=False, update_time=0.1, grid=True, nconnections=1)
+
+sink.widget              # QWidget to place in your layout
+sink.set_xlabel("Range", "m")
+sink.set_ylabel("Power", "dBm")
+sink.set_y_axis(-100, 0)
+sink.set_samp_rate(1e6)
+sink.set_update_time(0.05)
+```
+
+All setters are thread-safe (they're queued onto the Qt GUI thread).
