@@ -76,9 +76,13 @@ class GeneralPlot(QtWidgets.QWidget):
                  x_step=1.0, name="", xlabel="Time", xunits="s",
                  ylabel="Amplitude", yunits="", ymin=-1.0, ymax=1.0,
                  autoscale=False, update_time=0.10, grid=True, markers=(),
-                 trace_markers=(), source=None, parent=None):
+                 trace_markers=(), source=None, panel=True,
+                 panel_collapsed=False, parent=None):
         """source: callable returning a list of y arrays (one per curve) when
-        there is a new frame, or None. Polled every update_time seconds."""
+        there is a new frame, or None. Polled every update_time seconds.
+        panel: show the side panel (controls, marker toggles and readouts);
+        without it, readouts are drawn on the plot.
+        panel_collapsed: start with the panel folded away."""
         super().__init__(parent)
         self._source = source
         self._lock = threading.Lock()
@@ -87,19 +91,37 @@ class GeneralPlot(QtWidgets.QWidget):
         self._t = self._make_x()
         self._labels = {"x": [xlabel, xunits], "y": [ylabel, yunits]}
 
-        lay = QtWidgets.QVBoxLayout(self)
+        outer = QtWidgets.QHBoxLayout(self)
+        outer.setContentsMargins(0, 0, 0, 0)
+        self._split = QtWidgets.QSplitter(QtCore.Qt.Horizontal)
+        self._split.setHandleWidth(4)
+        self._split.setStyleSheet("QSplitter::handle { background: #2a2a2a; }"
+                                  "QSplitter::handle:hover { background: #555; }")
+        outer.addWidget(self._split)
+        left = QtWidgets.QWidget()
+        lay = QtWidgets.QVBoxLayout(left)
         lay.setContentsMargins(0, 0, 0, 0)
+        self._split.addWidget(left)
 
         axes = {o: _EditableAxis(o, self._edit_label) for o in ("bottom", "left")}
         self._plot = pg.PlotWidget(axisItems=axes, title=name or None)
         self._plot.showGrid(x=grid, y=grid, alpha=0.3)
         lay.addWidget(self._plot)
-        self._delta = QtWidgets.QLabel()
-        self._delta.setStyleSheet("font-family: monospace; padding: 2px 6px;")
-        self._delta.setVisible(False)
-        lay.addWidget(self._delta)
         self._lay = lay
-        self._bar = None          # control bar, created on first add_button()
+        self._bar = None          # bottom control bar (only without the panel)
+        self._rows = {}           # ("m"|"t", n) -> {"widget", "check", "value"}
+        self._hidden = set()      # ("m"|"t", n) markers switched off
+        self._has_panel = bool(panel)
+        self._inline = not panel  # draw readouts on the plot
+        self._build_panel()
+        if panel:
+            # room for the panel's controls and a few marker rows without
+            # scrolling; GRC's grid otherwise squeezes the plot
+            self.setMinimumHeight(360)
+            self.setSizePolicy(QtWidgets.QSizePolicy.Expanding,
+                               QtWidgets.QSizePolicy.Expanding)
+        if panel and panel_collapsed:
+            self._apply_collapsed(True)
 
         curve_names = list(curve_names) or ["Data 0"]
         ncurves = len(curve_names)
@@ -166,6 +188,215 @@ class GeneralPlot(QtWidgets.QWidget):
         self._timer.timeout.connect(self._refresh)
         self._apply_period(update_time)
 
+    # ------------------------------------------------------------ side panel
+    _PANEL_QSS = """
+        QFrame#panel { background: #141414; border-left: 1px solid #333; }
+        QFrame#panel QLabel, QFrame#panel QCheckBox { color: #ddd; }
+        QFrame#panel QGroupBox { color: #999; border: 1px solid #333;
+            border-radius: 4px; margin-top: 14px; padding: 6px 4px 4px 4px; }
+        QFrame#panel QGroupBox::title { subcontrol-origin: margin; left: 6px; }
+        QFrame#panel QPushButton { background: #2a2a2a; color: #eee;
+            border: 1px solid #444; border-radius: 3px; padding: 4px 2px; }
+        QFrame#panel QScrollArea { background: transparent; border: none; }
+        QFrame#panel QWidget#panelBody { background: transparent; }
+        QFrame#panel QPushButton:hover { background: #3a3a3a; }
+        QFrame#panel QPushButton:pressed { background: #505050; }
+    """
+
+    PANEL_WIDTH = 200
+    _STRIP = 16
+
+    def _build_panel(self):
+        mono = "font-family: monospace;"
+        # right side of the splitter: [collapse strip | panel]
+        self._side = QtWidgets.QWidget()
+        sl = QtWidgets.QHBoxLayout(self._side)
+        sl.setContentsMargins(0, 0, 0, 0)
+        sl.setSpacing(0)
+        self._fold = QtWidgets.QToolButton()
+        self._fold.setText("\u25b6")
+        self._fold.setToolTip("Collapse / expand the side panel")
+        self._fold.setFixedWidth(self._STRIP)
+        self._fold.setSizePolicy(QtWidgets.QSizePolicy.Fixed,
+                                 QtWidgets.QSizePolicy.Expanding)
+        self._fold.setStyleSheet("QToolButton { background: #1c1c1c; color: #aaa;"
+                                 " border: none; border-left: 1px solid #333; }"
+                                 "QToolButton:hover { background: #333; color: #fff; }")
+        self._fold.clicked.connect(lambda: self._apply_collapsed(not self._collapsed))
+        sl.addWidget(self._fold)
+        self._collapsed = False
+        self._panel = QtWidgets.QFrame()
+        self._panel.setObjectName("panel")
+        self._panel.setStyleSheet(self._PANEL_QSS)
+        self._panel.setMinimumWidth(150)
+        self._panel.setMaximumWidth(420)
+        sl.addWidget(self._panel)
+        # the panel body scrolls, so it never forces the plot taller
+        frame_lay = QtWidgets.QVBoxLayout(self._panel)
+        frame_lay.setContentsMargins(0, 0, 0, 0)
+        scroll = QtWidgets.QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setHorizontalScrollBarPolicy(QtCore.Qt.ScrollBarAlwaysOff)
+        scroll.setFrameShape(QtWidgets.QFrame.NoFrame)
+        scroll.viewport().setAutoFillBackground(False)
+        body = QtWidgets.QWidget()
+        body.setObjectName("panelBody")
+        scroll.setWidget(body)
+        frame_lay.addWidget(scroll)
+        pl = QtWidgets.QVBoxLayout(body)
+        pl.setContentsMargins(8, 4, 8, 8)
+
+        # run controls (filled by add_button)
+        self._ctl_box = QtWidgets.QGroupBox("Run control")
+        cl = QtWidgets.QVBoxLayout(self._ctl_box)
+        self._status = QtWidgets.QLabel()
+        self._status.setAlignment(QtCore.Qt.AlignCenter)
+        self._status.setStyleSheet(mono + "font-weight: bold; padding: 3px;")
+        cl.addWidget(self._status)
+        self._ctl_lay = QtWidgets.QHBoxLayout()   # Run | Single | Stop in one row
+        self._ctl_lay.setSpacing(4)
+        cl.addLayout(self._ctl_lay)
+        self._ctl_box.setVisible(False)
+        pl.addWidget(self._ctl_box)
+
+        # markers: one row per marker, with an on/off box and its readout
+        self._mk_box = QtWidgets.QGroupBox("Markers")
+        ml = QtWidgets.QVBoxLayout(self._mk_box)
+        ml.setSpacing(2)
+        self._rows_lay = QtWidgets.QVBoxLayout()
+        self._rows_lay.setSpacing(4)
+        ml.addLayout(self._rows_lay)
+        self._no_markers = QtWidgets.QLabel("none (right-click plot to add)")
+        self._no_markers.setStyleSheet("color: #777; font-style: italic;")
+        self._no_markers.setWordWrap(True)
+        ml.addWidget(self._no_markers)
+        self._inline_box = QtWidgets.QCheckBox("Values on plot")
+        self._inline_box.setStyleSheet("color: #999; margin-top: 4px;")
+        self._inline_box.toggled.connect(self.set_values_on_plot)
+        ml.addWidget(self._inline_box)
+        pl.addWidget(self._mk_box)
+
+        # delta between trace markers
+        self._delta_box = QtWidgets.QGroupBox("T2 \u2212 T1")
+        dl = QtWidgets.QVBoxLayout(self._delta_box)
+        self._delta = QtWidgets.QLabel()
+        self._delta.setStyleSheet(mono + "font-size: 11px;")
+        dl.addWidget(self._delta)
+        self._delta_box.setVisible(False)
+        pl.addWidget(self._delta_box)
+        pl.addStretch(1)
+
+        self._split.addWidget(self._side)
+        self._split.setStretchFactor(0, 1)
+        self._split.setStretchFactor(1, 0)
+        self._split.setCollapsible(0, False)
+        self._split.setCollapsible(1, False)
+        self._split.setSizes([10000, self.PANEL_WIDTH + self._STRIP])
+        self._panel_w = self.PANEL_WIDTH + self._STRIP
+        if not self._has_panel:
+            self._side.setVisible(False)
+            # keep a delta line under the plot instead
+            self._delta = QtWidgets.QLabel()
+            self._delta.setStyleSheet(mono + "padding: 2px 6px;")
+            self._delta.setVisible(False)
+            self._lay.addWidget(self._delta)
+
+    def _apply_collapsed(self, on):
+        if not self._has_panel or bool(on) == self._collapsed:
+            return
+        self._collapsed = bool(on)
+        if on:
+            self._panel_w = max(self._split.sizes()[1], 150 + self._STRIP)
+            self._panel.setVisible(False)
+            self._side.setMaximumWidth(self._STRIP)
+            self._fold.setText("\u25c0")
+            total = sum(self._split.sizes())
+            self._split.setSizes([max(total - self._STRIP, 1), self._STRIP])
+        else:
+            self._side.setMaximumWidth(16777215)
+            self._panel.setVisible(True)
+            self._fold.setText("\u25b6")
+            total = sum(self._split.sizes())
+            self._split.setSizes([max(total - self._panel_w, 1), self._panel_w])
+
+    def _row(self, kind, n, color):
+        key = (kind, n)
+        row = self._rows.get(key)
+        if row is None:
+            w = QtWidgets.QWidget()
+            v = QtWidgets.QVBoxLayout(w)
+            v.setContentsMargins(0, 0, 0, 0)
+            v.setSpacing(0)
+            cb = QtWidgets.QCheckBox()
+            cb.setChecked(key not in self._hidden)
+            c = "rgb(%d,%d,%d)" % color
+            cb.setStyleSheet(
+                "QCheckBox { color: %s; font-weight: bold; }"
+                "QCheckBox::indicator { width: 10px; height: 10px; border-radius: 2px;"
+                " border: 1px solid %s; background: transparent; }"
+                "QCheckBox::indicator:checked { background: %s; }" % (c, c, c))
+            cb.toggled.connect(lambda on, k=key: self._set_visible(k, on))
+            val = QtWidgets.QLabel()
+            val.setStyleSheet("font-family: monospace; font-size: 11px; padding-left: 18px;")
+            val.setTextInteractionFlags(QtCore.Qt.TextSelectableByMouse)
+            for wdg in (cb, val):          # rows never widen the panel
+                wdg.setMinimumWidth(1)
+                wdg.setSizePolicy(QtWidgets.QSizePolicy.Ignored,
+                                  QtWidgets.QSizePolicy.Fixed)
+            v.addWidget(cb)
+            v.addWidget(val)
+            row = {"widget": w, "check": cb, "value": val}
+            self._rows[key] = row
+            self._layout_rows()
+        return row
+
+    def _layout_rows(self):
+        for row in self._rows.values():
+            self._rows_lay.removeWidget(row["widget"])
+        # trigger line first, then M1.., then T1..
+        for key in sorted(self._rows, key=lambda k: (k[0] != "m", k[1])):
+            self._rows_lay.addWidget(self._rows[key]["widget"])
+        self._no_markers.setVisible(not self._rows)
+
+    def _drop_row(self, kind, n):
+        row = self._rows.pop((kind, n), None)
+        if row is not None:
+            self._rows_lay.removeWidget(row["widget"])
+            row["widget"].deleteLater()
+            self._layout_rows()
+
+    def _set_row(self, kind, n, color, title, value):
+        if not self._has_panel:
+            return
+        row = self._row(kind, n, color)
+        if row["check"].text() != title:
+            row["check"].setText(title)
+        row["value"].setText(value)
+
+    def _items(self, key):
+        kind, n = key
+        m = (self._markers if kind == "m" else self._tmarkers).get(n)
+        if m is None:
+            return []
+        return [m["line"]] + ([m["dot"]] if "dot" in m else [])
+
+    def _set_visible(self, key, on):
+        if on:
+            self._hidden.discard(key)
+        else:
+            self._hidden.add(key)
+        for it in self._items(key):
+            it.setVisible(on)
+        row = self._rows.get(key)
+        if row is not None and row["check"].isChecked() != on:
+            row["check"].blockSignals(True)
+            row["check"].setChecked(on)
+            row["check"].blockSignals(False)
+        self._update_delta()
+
+    def _label_text(self, text):
+        return text.replace("{", "{{").replace("}", "}}")
+
     # ------------------------------------------------------------ data
     def _refresh(self):
         frame = self._source() if self._source is not None else None
@@ -218,6 +449,7 @@ class GeneralPlot(QtWidgets.QWidget):
             self._plot.removeItem(old["line"])
             old = None
         if o is None:              # "none"/"" removes the marker
+            self._drop_row("m", n)
             return
         if old is None:
             # marker 0 is reserved (the sink uses it for the trigger level)
@@ -236,7 +468,9 @@ class GeneralPlot(QtWidgets.QWidget):
             self._plot.addItem(line, ignoreBounds=True)
             old = {"line": line, "orient": o}
         old["text"] = text
+        old["color"] = (180, 255, 0) if n == 0 else _MARKER_COLORS[(n - 1) % len(_MARKER_COLORS)]
         self._markers[n] = old
+        old["line"].setVisible(("m", n) not in self._hidden)
         old["line"].setValue(value)
         self._update_marker_label(n)
 
@@ -245,8 +479,12 @@ class GeneralPlot(QtWidgets.QWidget):
         if m is None:
             return
         val = self._fmt("y" if m["orient"] == "h" else "x", m["line"].value())
-        txt = f"{m['text']}: {val}" if m["text"] else f"M{n}: {val}"
-        m["line"].label.setFormat(txt.replace("{", "{{").replace("}", "}}"))
+        tag = m["text"] or f"M{n}"
+        txt = f"{tag}: {val}" if self._inline else tag
+        m["line"].label.setFormat(self._label_text(txt))
+        axis = "Y" if m["orient"] == "h" else "X"
+        title = tag if n == 0 or not m["text"] else f"M{n} {tag}"
+        self._set_row("m", n, m["color"], title, f"{axis} = {val}")
 
     def _add_marker_here(self, orient):
         (x0, x1), (y0, y1) = self._plot.getViewBox().viewRange()
@@ -256,8 +494,9 @@ class GeneralPlot(QtWidgets.QWidget):
         self._apply_marker(n, orient, (y0 + y1) / 2 if orient == "h" else (x0 + x1) / 2)
 
     def _apply_clear(self):
-        for m in self._markers.values():
+        for n, m in list(self._markers.items()):
             self._plot.removeItem(m["line"])
+            self._drop_row("m", n)
         self._markers.clear()
 
     # ------------------------------------------------------------ trace markers
@@ -268,6 +507,7 @@ class GeneralPlot(QtWidgets.QWidget):
             self._plot.removeItem(old["line"])
             self._plot.removeItem(old["dot"])
         if mode is None:
+            self._drop_row("t", n)
             self._update_delta()
             return
         trace = int(min(max(trace, 0), len(self._curves) - 1))
@@ -287,8 +527,11 @@ class GeneralPlot(QtWidgets.QWidget):
         self._plot.addItem(line, ignoreBounds=True)
         self._plot.addItem(dot, ignoreBounds=True)
         m = {"line": line, "dot": dot, "mode": mode, "trace": trace,
-             "xy": (None, None)}
+             "xy": (None, None), "color": color}
         self._tmarkers[n] = m
+        on = ("t", n) not in self._hidden
+        line.setVisible(on)
+        dot.setVisible(on)
         line.sigPositionChanged.connect(lambda _l, n=n: self._update_tmarker(n))
         line.sigPositionChangeFinished.connect(lambda _l, n=n: self._snap_tmarker(n))
         self._update_tmarker(n)
@@ -323,8 +566,12 @@ class GeneralPlot(QtWidgets.QWidget):
         else:
             m["dot"].setData([xv], [yv])
         tag = f"T{n}" + (" peak" if m["mode"] == "peak" else "")
-        txt = f"{tag}: {self._fmt('x', xv)}, {self._fmt('y', yv)}"
-        m["line"].label.setFormat(txt.replace("{", "{{").replace("}", "}}"))
+        xs, ys = self._fmt('x', xv), self._fmt('y', yv)
+        txt = f"{tag}: {xs}, {ys}" if self._inline else tag
+        m["line"].label.setFormat(self._label_text(txt))
+        names = self.curve_names()
+        on = f"on {names[m['trace']]}\n" if len(names) > 1 else ""
+        self._set_row("t", n, m["color"], tag, f"{on}X = {xs}\nY = {ys}")
 
     def _update_tmarkers(self):
         for n in list(self._tmarkers):
@@ -333,10 +580,18 @@ class GeneralPlot(QtWidgets.QWidget):
 
     def _update_delta(self):
         d = self.trace_marker_delta()
-        self._delta.setVisible(d is not None)
-        if d is not None:
-            self._delta.setText(f"T2 − T1:   ΔX = {self._fmt('x', d[0])}"
-                                f"    ΔY = {self._fmt('y', d[1])}")
+        if d is not None and ({("t", 1), ("t", 2)} & self._hidden):
+            d = None                       # a hidden cursor: no delta
+        if self._has_panel:
+            self._delta_box.setVisible(d is not None)
+            if d is not None:
+                self._delta.setText(f"\u0394X = {self._fmt('x', d[0])}\n"
+                                    f"\u0394Y = {self._fmt('y', d[1])}")
+        else:
+            self._delta.setVisible(d is not None)
+            if d is not None:
+                self._delta.setText(f"T2 \u2212 T1:   \u0394X = {self._fmt('x', d[0])}"
+                                    f"    \u0394Y = {self._fmt('y', d[1])}")
 
     def _fmt(self, axis, v):
         if v is None:
@@ -449,12 +704,22 @@ class GeneralPlot(QtWidgets.QWidget):
         return select
 
     def add_button(self, text, callback, tooltip=""):
-        """Add a button to a control bar under the plot (GUI thread)."""
+        """Add a button to the Run control section of the side panel, or to a
+        bar under the plot when there is no panel (GUI thread)."""
+        if self._has_panel:
+            self._ctl_box.setVisible(True)
+            b = QtWidgets.QPushButton(text)
+            b.setToolTip(tooltip)
+            b.setAutoDefault(False)
+            b.setMinimumWidth(36)          # let the row shrink with the panel
+            b.setSizePolicy(QtWidgets.QSizePolicy.Expanding,
+                            QtWidgets.QSizePolicy.Fixed)
+            b.clicked.connect(lambda _c=False: callback())
+            self._ctl_lay.addWidget(b)
+            return b
         if self._bar is None:
             self._bar = QtWidgets.QHBoxLayout()
             self._bar.setContentsMargins(6, 0, 6, 2)
-            self._status = QtWidgets.QLabel()
-            self._status.setStyleSheet("font-family: monospace;")
             self._bar.addWidget(self._status)
             self._bar.addStretch(1)
             self._lay.addLayout(self._bar)
@@ -467,13 +732,57 @@ class GeneralPlot(QtWidgets.QWidget):
 
     def set_status(self, text):
         """Show text at the left of the control bar (safe from any thread)."""
+        color = ("#e05050" if text.startswith("STOP") else
+                 "#50d070" if text.startswith(("RUN", "TRIG")) else "#e0c040")
+
         def apply():
-            if self._bar is not None and self._status.text() != text:
+            if self._status.text() != text:
                 self._status.setText(text)
+                self._status.setStyleSheet(
+                    "font-family: monospace; font-weight: bold; padding: 3px; color: %s;" % color)
         self.call_in_gui(apply)
 
     def status(self):
-        return self._status.text() if self._bar is not None else ""
+        return self._status.text()
+
+    def set_panel_collapsed(self, on=True):
+        """Fold the side panel away (True) or open it (safe from any thread)."""
+        self.call_in_gui(lambda: self._apply_collapsed(bool(on)))
+
+    def panel_collapsed(self):
+        return self._collapsed
+
+    def set_values_on_plot(self, on):
+        """Draw marker readouts on the plot as well as in the panel."""
+        def apply():
+            self._inline = bool(on) or not self._has_panel
+            if self._has_panel and self._inline_box.isChecked() != bool(on):
+                self._inline_box.blockSignals(True)
+                self._inline_box.setChecked(bool(on))
+                self._inline_box.blockSignals(False)
+            for n in list(self._markers):
+                self._update_marker_label(n)
+            self._update_tmarkers()
+        self.call_in_gui(apply)
+
+    def set_marker_visible(self, n, on=True):
+        """Show or hide marker n without removing it (safe from any thread)."""
+        self.call_in_gui(lambda: self._set_visible(("m", int(n)), bool(on)))
+
+    def set_trace_marker_visible(self, n, on=True):
+        """Show or hide trace marker n without removing it (safe from any thread)."""
+        self.call_in_gui(lambda: self._set_visible(("t", int(n)), bool(on)))
+
+    def marker_visible(self, n):
+        return ("m", n) not in self._hidden
+
+    def trace_marker_visible(self, n):
+        return ("t", n) not in self._hidden
+
+    def readout(self, kind, n):
+        """Panel readout text for marker ('m', n) or trace marker ('t', n)."""
+        row = self._rows.get((kind, n))
+        return None if row is None else row["value"].text()
 
     def marker_line(self, n):
         """The pyqtgraph InfiniteLine of marker n, or None (GUI thread)."""

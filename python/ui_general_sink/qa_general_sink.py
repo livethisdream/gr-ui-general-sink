@@ -109,7 +109,7 @@ class qa_general_sink(gr_unittest.TestCase):
         sink.set_marker(1, "h", 0.5, "{odd}")
         sink.set_ylabel("Power", "W")
         _app.processEvents()
-        self.assertIn("W", sink.view._markers[1]["line"].label.textItem.toPlainText())
+        self.assertIn("W", sink.readout("m", 1))
         self.assertIn("{odd}", sink.view._markers[1]["line"].label.textItem.toPlainText())
         # runtime add from the context menu + clear
         sink.view._add_marker_here("v")
@@ -219,8 +219,7 @@ class qa_general_sink(gr_unittest.TestCase):
 
     def test_no_si_prefix_for_db(self):
         sink = general_sink(yunits="dB", markers=[("h", -0.005, "")])
-        txt = sink.view._markers[1]["line"].label.textItem.toPlainText()
-        self.assertIn("-0.005 dB", txt)          # not "-5 mdB"
+        self.assertIn("-0.005 dB", sink.readout("m", 1))   # not "-5 mdB"
         self.assertFalse(sink.view._plot.getAxis("left").autoSIPrefix)
         sink.set_ylabel("Voltage", "V")
         _app.processEvents()
@@ -233,6 +232,83 @@ class qa_general_sink(gr_unittest.TestCase):
         w._refresh()
         np.testing.assert_allclose(w._curves[0].yData, np.ones(8))
         w._refresh()   # no new frame -> no error
+
+
+class qa_side_panel(gr_unittest.TestCase):
+
+    def test_readouts_live_in_panel_not_plot(self):
+        sink = general_sink(yunits="V", markers=[("h", 0.5, "Thresh"), None],
+                            trace_markers=[("x", 0.0, 0), ("x", 1.0, 0)])
+        sink.work([np.linspace(0, 1, 1024).astype(np.float32)], [])
+        sink.view._refresh()
+        line_txt = sink.view._markers[1]["line"].label.textItem.toPlainText()
+        self.assertEqual(line_txt, "Thresh")             # short tag on the plot
+        self.assertIn("500 mV", sink.readout("m", 1))     # value in the panel
+        self.assertIn("X =", sink.readout("t", 1))
+        self.assertTrue(sink.view._delta_box.isVisibleTo(sink.view))
+        sink.set_values_on_plot(True)
+        _app.processEvents()
+        self.assertIn("500 mV", sink.view._markers[1]["line"].label.textItem.toPlainText())
+
+    def test_marker_toggle_hides_but_keeps(self):
+        sink = general_sink(markers=[("h", 0.5, "")],
+                            trace_markers=[("x", 0.0, 0), ("x", 0.001, 0)])
+        sink.set_marker_visible(1, False)
+        sink.set_trace_marker_visible(2, False)
+        _app.processEvents()
+        self.assertFalse(sink.view._markers[1]["line"].isVisibleTo(sink.view._plot.plotItem))
+        self.assertFalse(sink.marker_visible(1))
+        self.assertEqual(sink.marker(1)[1], 0.5)          # still there
+        self.assertFalse(sink.view._rows[("m", 1)]["check"].isChecked())
+        self.assertFalse(sink.view._delta_box.isVisibleTo(sink.view))  # T2 hidden
+        # visibility survives a value change from a callback
+        sink.set_marker(1, "h", 0.2)
+        _app.processEvents()
+        self.assertFalse(sink.view._markers[1]["line"].isVisibleTo(sink.view._plot.plotItem))
+        # clicking the checkbox turns it back on
+        sink.view._rows[("m", 1)]["check"].setChecked(True)
+        self.assertTrue(sink.marker_visible(1))
+        self.assertTrue(sink.view._markers[1]["line"].isVisibleTo(sink.view._plot.plotItem))
+
+    def test_rows_follow_markers(self):
+        sink = general_sink()
+        self.assertTrue(sink.view._no_markers.isVisibleTo(sink.view))
+        sink.set_marker(1, "v", 0.0, "Event")
+        sink.set_trigger(mode="normal")
+        _app.processEvents()
+        order = [k for k in sorted(sink.view._rows, key=lambda k: (k[0] != "m", k[1]))]
+        self.assertEqual(order, [("m", 0), ("m", 1)])     # trigger line first
+        sink.clear_markers()
+        _app.processEvents()
+        self.assertEqual(sink.view._rows, {})
+
+    def test_collapse_and_controls_in_panel(self):
+        sink = general_sink()
+        sink.view.resize(900, 400)
+        sink.view.show()
+        _app.processEvents()
+        btns = [b.text() for b in sink.view._panel.findChildren(QtWidgets.QPushButton)]
+        self.assertEqual(btns, ["Run", "Single", "Stop"])
+        w_open = sink.view._plot.width()
+        sink.set_panel_collapsed(True)
+        _app.processEvents()
+        self.assertTrue(sink.panel_collapsed())
+        self.assertFalse(sink.view._panel.isVisible())
+        self.assertGreater(sink.view._plot.width(), w_open + 100)
+        sink.view._fold.click()                           # expand again
+        _app.processEvents()
+        self.assertFalse(sink.panel_collapsed())
+        self.assertTrue(sink.view._panel.isVisible())
+        sink.view.hide()
+
+    def test_start_collapsed_and_no_panel(self):
+        c = general_sink(panel_collapsed=True)
+        self.assertTrue(c.panel_collapsed())
+        bare = general_sink(panel=False, markers=[("h", 0.5, "")])
+        self.assertFalse(bare.view._side.isVisibleTo(bare.view))
+        self.assertIn("0.5", bare.view._markers[1]["line"].label.textItem.toPlainText())
+        texts = [b.text() for b in bare.view.findChildren(QtWidgets.QPushButton)]
+        self.assertEqual(texts, ["Run", "Single", "Stop"])   # bar under the plot
 
 
 class qa_trace_processor(gr_unittest.TestCase):

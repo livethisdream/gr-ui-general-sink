@@ -59,7 +59,7 @@ class general_sink(gr.sync_block):
                  transform="none", trace_mode="clear", avg_count=10,
                  trigger_mode="free", trigger_slope="rising",
                  trigger_level=0.0, trigger_channel=0, trigger_pre=0.25,
-                 run_controls=True):
+                 run_controls=True, panel=True, panel_collapsed=False):
         if mode not in MODES:
             raise ValueError(f"mode must be one of {MODES}, not {mode!r}")
         if trigger_mode not in TRIGGER_MODES:
@@ -99,7 +99,8 @@ class general_sink(gr.sync_block):
             name=name, xlabel=xlabel, xunits=xunits, ylabel=ylabel,
             yunits=yunits, ymin=ymin, ymax=ymax, autoscale=autoscale,
             update_time=update_time, grid=grid, markers=markers,
-            trace_markers=trace_markers, source=self._pull)
+            trace_markers=trace_markers, source=self._pull, panel=panel,
+            panel_collapsed=panel_collapsed)
         self.widget = self.view   # what GRC places in the layout
 
         self._select_trace = self.view.add_menu_choice(
@@ -347,6 +348,9 @@ _FORWARD = (
     "set_marker", "remove_marker", "clear_markers", "marker",
     "set_trace_marker", "remove_trace_marker", "clear_trace_markers",
     "trace_marker", "trace_marker_delta",
+    "set_panel_collapsed", "panel_collapsed", "set_values_on_plot",
+    "set_marker_visible", "set_trace_marker_visible", "marker_visible",
+    "trace_marker_visible", "readout",
 )
 
 

@@ -78,6 +78,13 @@ parameters:
     options: ['True', 'False']
     option_labels: ['Yes', 'No']
     hide: part
+-   id: panel
+    label: Side Panel
+    dtype: enum
+    default: open
+    options: [open, collapsed, 'off']
+    option_labels: ['Open', 'Collapsed', 'Off (bare plot)']
+    hide: part
 -   id: nconnections
     label: Number of Inputs
     dtype: int
@@ -266,6 +273,7 @@ templates:
             transform='${transform}', trace_mode='${trace_mode}', avg_count=${avg_count},
             trigger_mode='${trig_mode}', trigger_slope='${trig_slope}', trigger_level=${trig_level},
             trigger_channel=${trig_channel}, trigger_pre=${trig_pre}, run_controls=${run_controls},
+            panel=${panel != 'off'}, panel_collapsed=${panel == 'collapsed'},
             trace_markers=[('${t1_mode}', ${t1_x}, ${t1_trace}), ('${t2_mode}', ${t2_x}, ${t2_trace})])
         ${win} = self.${id}.widget
         ${gui_hint() % win}
@@ -280,8 +288,10 @@ documentation: |-
     Trigger tab: Free run, Auto (updates anyway after 0.5 s without a trigger)
     or Normal; level/slope on one input (complex: |x|). Stream mode cuts frames
     around the trigger (Pre-trigger = fraction before it); vector mode keeps
-    vectors that cross the level. Run/Single/Stop buttons under the plot; the
-    trigger level line can be dragged.
+    vectors that cross the level. The trigger level line can be dragged.
+    Side Panel (right, resizable, collapsible with the arrow strip): Run /
+    Single / Stop, a checkbox per marker to show/hide it, marker readouts and
+    the T2 - T1 delta. "Values on plot" also draws readouts on the plot.
     Point n is plotted at x = X Start + n * X Step
     (time: X Step = 1.0/samp_rate; sample index: 1; range bins: meters per bin).
     Markers: dotted horizontal (Y value) or vertical (X value) callout lines with

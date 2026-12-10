@@ -33,6 +33,18 @@ Float or complex input (complex plots Re and Im), multiple inputs.
 - At runtime: right-click → *Trace mode* (Clear/write, Average, Max hold, Min hold),
   *Reset trace*. Trace Mode and Averages are also live callbacks.
 
+**Side panel** (right of the plot):
+
+- **Run control:** Run / Single / Stop and a colored status line.
+- **Markers:** one row per marker, cursor and the trigger line, in the marker's color.
+  The checkbox shows or hides it without losing its settings; the readout sits underneath.
+- **T2 − T1:** ΔX and ΔY when both cursors are on.
+- The plot keeps short tags ("T1", "Threshold"); tick *Values on plot* to also draw the
+  readouts there.
+- Drag the divider to resize it; the ◀/▶ strip collapses it so the plot gets the full width.
+- GRC *Side Panel* option: Open, Collapsed, or Off (bare plot with readouts on the plot,
+  handy for several small sinks in one window).
+
 **Trigger and run control** (block's *Trigger* tab):
 
 - **Trigger Mode:** *Free run* (no trigger), *Auto* (trigger, but update anyway after
@@ -44,7 +56,7 @@ Float or complex input (complex plots Re and Im), multiple inputs.
   trigger sits at t = 0.
 - **Vector mode** keeps only vectors with a point past the level (e.g. spectra with a
   peak above a threshold). Combined with *Average*, that's triggered averaging.
-- **Run / Single / Stop** buttons under the plot, with a status readout (`ARMED`,
+- **Run / Single / Stop** buttons in the side panel, with a status readout (`ARMED`,
   `TRIG'D (n)`, `AUTO (untriggered)`, `STOPPED`). *Single* captures the next trigger and
   freezes, so you can put cursors on it.
 - The trigger level shows as a draggable lime line (when Y is in input units); dragging
@@ -178,6 +190,12 @@ sink.set_trigger(mode="normal", slope="rising", level=0.5, channel=0, pre=0.25)
 sink.single()        # capture one triggered frame, then stop
 sink.run_state()     # 'run' | 'single' | 'stop'
 sink.run()
+
+sink.set_marker_visible(1, False)        # hide M1 (keeps its settings)
+sink.set_trace_marker_visible(2, True)
+sink.set_values_on_plot(True)
+sink.set_panel_collapsed(True)
+sink.readout("t", 1)                     # panel text for T1
 ```
 
 All setters are thread-safe (they're queued onto the Qt GUI thread).

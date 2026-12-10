@@ -1,5 +1,19 @@
 # Changelog
 
+## Unreleased
+
+### Side panel
+- Controls, marker toggles and readouts moved to a side panel on the right of the plot,
+  resizable with a splitter and collapsible with a ◀/▶ strip.
+- Run / Single / Stop in one row with a colored status line.
+- One row per marker, cursor and trigger line: a color-keyed checkbox to show/hide it
+  (settings kept) and its readout. T2 − T1 delta in its own section.
+- Plot labels are now short tags; *Values on plot* draws the full readouts as before.
+- GRC *Side Panel* option: Open / Collapsed / Off. With Off, readouts go back on the plot
+  and the buttons sit under it.
+- New API: `set_marker_visible`, `set_trace_marker_visible`, `set_values_on_plot`,
+  `set_panel_collapsed`, `readout`.
+
 ## v0.1.0 (2026-12-10)
 
 First release of **QT GUI General Sink**, an analyzer-style Qt GUI sink for GNU Radio 3.10+.
