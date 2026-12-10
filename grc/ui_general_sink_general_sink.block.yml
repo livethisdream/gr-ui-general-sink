@@ -1,5 +1,5 @@
-id: ui_general_sink_labeled_time_sink
-label: QT GUI Labeled Time Sink
+id: ui_general_sink_general_sink
+label: QT GUI General Sink
 category: '[Core]/UI'
 flags: [ python ]
 
@@ -101,7 +101,7 @@ templates:
         <%
             win = 'self._%s_win'%id
         %>\
-        ui_general_sink.labeled_time_sink(
+        ui_general_sink.general_sink(
             itype='${type}', size=${size}, x_start=${x_start}, x_step=${x_step}, name=${name},
             xlabel=${xlabel}, xunits=${xunits}, ylabel=${ylabel}, yunits=${yunits},
             ymin=${ymin}, ymax=${ymax}, autoscale=${autoscale},

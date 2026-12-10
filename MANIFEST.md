@@ -17,4 +17,4 @@ stable_release: HEAD
 ---
 Streaming Qt GUI sinks for GNU Radio whose axis labels and units can be set in GRC,
 driven by flowgraph variables, or edited at runtime by double-clicking an axis.
-First block: QT GUI Labeled Time Sink.
+First block: QT GUI General Sink.

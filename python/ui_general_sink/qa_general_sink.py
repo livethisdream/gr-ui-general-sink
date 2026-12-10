@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""QA for labeled_time_sink. Runs headless (QT_QPA_PLATFORM=offscreen)."""
+"""QA for general_sink. Runs headless (QT_QPA_PLATFORM=offscreen)."""
 
 import os
 import sys
@@ -11,19 +11,19 @@ from gnuradio import gr, gr_unittest, blocks
 from PyQt5 import QtWidgets
 
 try:
-    from gnuradio.ui_general_sink import labeled_time_sink
+    from gnuradio.ui_general_sink import general_sink
 except ImportError:  # running from the source tree
     sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-    from ui_general_sink import labeled_time_sink
+    from ui_general_sink import general_sink
 
 _app = QtWidgets.QApplication.instance() or QtWidgets.QApplication(sys.argv)
 
 
-class qa_labeled_time_sink(gr_unittest.TestCase):
+class qa_general_sink(gr_unittest.TestCase):
 
     def run_sink(self, itype, n=5000, size=1024):
         tb = gr.top_block()
-        sink = labeled_time_sink(itype=itype, size=size, samp_rate=1e3,
+        sink = general_sink(itype=itype, size=size, samp_rate=1e3,
                                  nconnections=2)
         mk = blocks.vector_source_c if itype == "complex" else blocks.vector_source_f
         data = np.arange(n) + (1j * np.arange(n) if itype == "complex" else 0)
@@ -49,7 +49,7 @@ class qa_labeled_time_sink(gr_unittest.TestCase):
         np.testing.assert_allclose(sink._buf[0, :-100], 0)
 
     def test_labels_and_setters(self):
-        sink = labeled_time_sink()
+        sink = general_sink()
         self.assertEqual(sink.xlabel(), ("Time", "s"))
         sink.set_xlabel("Range", "m")
         sink.set_ylabel("Voltage", "V")
@@ -65,7 +65,7 @@ class qa_labeled_time_sink(gr_unittest.TestCase):
 
     def test_general_x_axis(self):
         # e.g. range bins: 0.5 m per bin starting at 10 m
-        sink = labeled_time_sink(size=100, x_start=10.0, x_step=0.5,
+        sink = general_sink(size=100, x_start=10.0, x_step=0.5,
                                  xlabel="Range", xunits="m")
         np.testing.assert_allclose(sink._t, 10.0 + 0.5 * np.arange(100))
         sink.set_x_axis(-50.0, 1.0)  # e.g. centered index
@@ -81,9 +81,9 @@ class qa_labeled_time_sink(gr_unittest.TestCase):
         self.assertLess(lo, hi)
 
     def test_samp_rate_kwarg_sets_step(self):
-        sink = labeled_time_sink(samp_rate=1e3)
+        sink = general_sink(samp_rate=1e3)
         self.assertEqual(sink.x_axis(), (0.0, 1e-3))
 
 
 if __name__ == "__main__":
-    gr_unittest.run(qa_labeled_time_sink)
+    gr_unittest.run(qa_general_sink)

@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-QT GUI Labeled Time Sink
+QT GUI General Sink
 
 A streaming (scrolling) sink, similar to QT GUI Time Sink, with a general X
 axis (point n at x = x_start + n*x_step) and editable X/Y labels and units:
@@ -45,7 +45,7 @@ class _Bridge(QtCore.QObject):
     xrange = QtCore.pyqtSignal(float, float)
 
 
-class labeled_time_sink(gr.sync_block):
+class general_sink(gr.sync_block):
     def __init__(self, itype="float", size=1024, x_start=0.0, x_step=1.0,
                  name="",
                  xlabel="Time", xunits="s", ylabel="Amplitude", yunits="",
@@ -57,7 +57,7 @@ class labeled_time_sink(gr.sync_block):
         self._complex = (itype == "complex")
         dtype = np.complex64 if self._complex else np.float32
         nconnections = max(1, int(nconnections))
-        gr.sync_block.__init__(self, name="Labeled Time Sink",
+        gr.sync_block.__init__(self, name="General Sink",
                                in_sig=[dtype] * nconnections, out_sig=None)
 
         # ---- shared state (scheduler thread writes, GUI thread reads) ----

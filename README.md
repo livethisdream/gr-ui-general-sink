@@ -4,7 +4,7 @@ Qt GUI sinks for GNU Radio 3.10+ with **editable axis labels**.
 
 ## Blocks
 
-### QT GUI Labeled Time Sink
+### QT GUI General Sink
 A streaming (scrolling) sink, similar to the stock QT GUI Time Sink, with a **general X axis**
 and editable X/Y labels and units.
 
@@ -61,7 +61,7 @@ ctest --output-on-failure
 
 ## Example
 
-`examples/labeled_time_sink_demo.grc`: a complex tone into the sink, with QT GUI Entry
+`examples/general_sink_demo.grc`: a complex tone into the sink, with QT GUI Entry
 boxes that rename the Y axis live.
 
 ## Python API
@@ -69,7 +69,7 @@ boxes that rename the Y axis live.
 ```python
 from gnuradio import ui_general_sink
 
-sink = ui_general_sink.labeled_time_sink(
+sink = ui_general_sink.general_sink(
     itype="float", size=1024, x_start=0.0, x_step=1/32e3, name="My Plot",
     xlabel="Time", xunits="s", ylabel="Amplitude", yunits="V",
     ymin=-1, ymax=1, autoscale=False, update_time=0.1, grid=True, nconnections=1)
