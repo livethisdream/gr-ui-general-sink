@@ -1,12 +1,20 @@
 # gr-ui-general-sink
 
-Qt GUI sinks for GNU Radio 3.10+ with **editable axis labels**.
+A signal analyzer-style Qt GUI sink for GNU Radio 3.10+ with flexible input
+interpretation: you tell it what the data *means* (X axis, labels, units) and get
+analyzer features (markers, cursors, deltas) on any kind of plot.
 
 ## Blocks
 
 ### QT GUI General Sink
-A streaming (scrolling) sink, similar to the stock QT GUI Time Sink, with a **general X axis**
-and editable X/Y labels and units.
+
+**Input modes:**
+
+- **Stream:** scalar samples; scrolls through the last *N* samples (like QT GUI Time Sink).
+- **Vector:** each input item is a vector of length *N*; shows the latest vector. Use it for
+  FFT output, range profiles, beam scans, antenna patterns, etc.
+
+Float or complex input (complex plots Re and Im), multiple inputs.
 
 **X axis:** point *n* is plotted at `x = X Start + n * X Step`, so the X axis can be anything:
 
@@ -16,6 +24,7 @@ and editable X/Y labels and units.
 | Sample index | `0` | `1` | Sample / (none) |
 | Range bins | `r_min` | meters per bin | Range / m |
 | Angle sweep | `-90` | degrees per point | Angle / deg |
+| FFT (vector mode, shifted) | `-samp_rate/2` | `samp_rate/fft_len` | Frequency / Hz |
 
 X Start and X Step are live callbacks, so a QT GUI Range can rescale the axis while it runs.
 
@@ -46,8 +55,9 @@ its value, also on the *Markers* tab:
 - *Trace* picks the curve in legend order (complex input *i*: `2i` = Re, `2i+1` = Im).
 - At runtime: right-click → *Add trace marker*, *Add peak marker*, *Clear trace markers*.
 
-Also supports float or complex input (complex plots Re/Im), multiple inputs, autoscale or
-fixed Y range, adjustable update period, and GUI Hint placement.
+Also: autoscale or fixed Y range, adjustable update period, GUI Hint placement. SI prefixes
+are applied automatically (Hz → kHz, s → ms) except for units where they make no sense
+(dB, dBm, deg, %).
 
 Found in GRC under **Core → UI**.
 
@@ -77,9 +87,12 @@ cd build
 ctest --output-on-failure
 ```
 
-## Example
+## Examples
 
-`examples/general_sink_demo.grc`: a complex tone into the sink, with QT GUI Entry
+- `examples/general_sink_spectrum_demo.grc`: vector mode as a spectrum analyzer
+  (tone + noise → FFT → dB), with a noise-floor marker and a peak cursor that follows a
+  tone slider.
+- `examples/general_sink_demo.grc`: a complex tone into the sink, with QT GUI Entry
 boxes that rename the Y axis live, a threshold marker driven by a slider, a
 vertical event marker, and two trace markers (one at X, one on the peak).
 
@@ -114,4 +127,13 @@ sink.trace_marker_delta()                     # -> (dx, dy) = T2 - T1
 sink.clear_trace_markers()
 ```
 
+Use `mode="vector"` for vector input (`size` = vector length).
 All setters are thread-safe (they're queued onto the Qt GUI thread).
+
+## Structure
+
+- `plot_widget.py`: **GeneralPlot**, a Qt widget with no GNU Radio dependency. It owns
+  the axes, labels, markers and cursors, and pulls frames (a list of y arrays, one per
+  curve) from a `source` callable. You can use it on its own in any PyQt app.
+- `general_sink.py`: the GNU Radio block. It reads stream or vector input, turns it into
+  curves, and hands frames to GeneralPlot. New input modes only need changes here.

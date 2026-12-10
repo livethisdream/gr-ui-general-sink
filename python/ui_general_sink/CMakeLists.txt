@@ -2,6 +2,7 @@ GR_PYTHON_INSTALL(
     FILES
     __init__.py
     general_sink.py
+    plot_widget.py
     DESTINATION ${GR_PYTHON_DIR}/gnuradio/ui_general_sink
 )
 

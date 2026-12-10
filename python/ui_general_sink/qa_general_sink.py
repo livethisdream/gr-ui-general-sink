@@ -11,10 +11,10 @@ from gnuradio import gr, gr_unittest, blocks
 from PyQt5 import QtWidgets
 
 try:
-    from gnuradio.ui_general_sink import general_sink
+    from gnuradio.ui_general_sink import general_sink, GeneralPlot
 except ImportError:  # running from the source tree
     sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-    from ui_general_sink import general_sink
+    from ui_general_sink import general_sink, GeneralPlot
 
 _app = QtWidgets.QApplication.instance() or QtWidgets.QApplication(sys.argv)
 
@@ -36,12 +36,12 @@ class qa_general_sink(gr_unittest.TestCase):
         sink, data = self.run_sink("float")
         np.testing.assert_allclose(sink._buf[0], data[-1024:].real)
         np.testing.assert_allclose(sink._buf[1], data[-1024:].real)
-        self.assertEqual(len(sink._curves), 2)
+        self.assertEqual(len(sink.view._curves), 2)
 
     def test_complex_curves(self):
         sink, data = self.run_sink("complex")
         np.testing.assert_allclose(sink._buf[0], data[-1024:])
-        self.assertEqual(len(sink._curves), 4)  # Re/Im per input
+        self.assertEqual(len(sink.view._curves), 4)  # Re/Im per input
 
     def test_short_stream_scrolls(self):
         sink, data = self.run_sink("float", n=100)
@@ -57,7 +57,7 @@ class qa_general_sink(gr_unittest.TestCase):
         self.assertEqual(sink.xlabel(), ("Range", "m"))
         self.assertEqual(sink.ylabel(), ("Voltage", "V"))
         sink.set_samp_rate(2.0)
-        self.assertAlmostEqual(sink._t[1], 0.5)
+        self.assertAlmostEqual(sink.view._t[1], 0.5)
         self.assertEqual(sink.x_axis(), (0.0, 0.5))
         sink.set_y_axis(-5, 5)
         sink.set_update_time(0.05)
@@ -67,17 +67,17 @@ class qa_general_sink(gr_unittest.TestCase):
         # e.g. range bins: 0.5 m per bin starting at 10 m
         sink = general_sink(size=100, x_start=10.0, x_step=0.5,
                                  xlabel="Range", xunits="m")
-        np.testing.assert_allclose(sink._t, 10.0 + 0.5 * np.arange(100))
+        np.testing.assert_allclose(sink.view._t, 10.0 + 0.5 * np.arange(100))
         sink.set_x_axis(-50.0, 1.0)  # e.g. centered index
         _app.processEvents()
         self.assertEqual(sink.x_axis(), (-50.0, 1.0))
-        self.assertAlmostEqual(sink._t[-1], 49.0)
-        lo, hi = sink._plot.getViewBox().viewRange()[0]
+        self.assertAlmostEqual(sink.view._t[-1], 49.0)
+        lo, hi = sink.view._plot.getViewBox().viewRange()[0]
         self.assertAlmostEqual(lo, -50.0)
         self.assertAlmostEqual(hi, 49.0)
         sink.set_x_step(-1.0)  # reversed axis still gives a valid range
         _app.processEvents()
-        lo, hi = sink._plot.getViewBox().viewRange()[0]
+        lo, hi = sink.view._plot.getViewBox().viewRange()[0]
         self.assertLess(lo, hi)
 
     def test_samp_rate_kwarg_sets_step(self):
@@ -89,15 +89,15 @@ class qa_general_sink(gr_unittest.TestCase):
                             markers=[("h", 0.5, "Threshold"), ("v", 2e-3, "")])
         self.assertEqual(sink.marker(1), ("h", 0.5, "Threshold"))
         self.assertEqual(sink.marker(2), ("v", 2e-3, ""))
-        self.assertIn("Threshold", sink._markers[1]["line"].label.format)
-        self.assertEqual(sink._markers[1]["line"].angle, 0)
-        self.assertEqual(sink._markers[2]["line"].angle, 90)
+        self.assertIn("Threshold", sink.view._markers[1]["line"].label.format)
+        self.assertEqual(sink.view._markers[1]["line"].angle, 0)
+        self.assertEqual(sink.view._markers[2]["line"].angle, 90)
         # move, switch orientation, remove -- via thread-safe setters
         sink.set_marker(1, "h", -0.25, "Floor")
         sink.set_marker(2, "h", 0.1)
         _app.processEvents()
         self.assertEqual(sink.marker(1), ("h", -0.25, "Floor"))
-        self.assertEqual(sink._markers[2]["line"].angle, 0)
+        self.assertEqual(sink.view._markers[2]["line"].angle, 0)
         sink.remove_marker(2)
         _app.processEvents()
         self.assertIsNone(sink.marker(2))
@@ -105,18 +105,18 @@ class qa_general_sink(gr_unittest.TestCase):
         sink.set_marker(1, "h", 0.5, "{odd}")
         sink.set_ylabel("Power", "W")
         _app.processEvents()
-        self.assertIn("W", sink._markers[1]["line"].label.textItem.toPlainText())
-        self.assertIn("{odd}", sink._markers[1]["line"].label.textItem.toPlainText())
+        self.assertIn("W", sink.view._markers[1]["line"].label.textItem.toPlainText())
+        self.assertIn("{odd}", sink.view._markers[1]["line"].label.textItem.toPlainText())
         # runtime add from the context menu + clear
-        sink._add_marker_here("v")
+        sink.view._add_marker_here("v")
         self.assertEqual(sink.marker(2)[0], "v")
         sink.clear_markers()
         _app.processEvents()
-        self.assertEqual(sink._markers, {})
+        self.assertEqual(sink.view._markers, {})
 
     def test_marker_off_ignored(self):
         sink = general_sink(markers=[("none", 1.0, ""), ("none", 0.0, "")])
-        self.assertEqual(sink._markers, {})
+        self.assertEqual(sink.view._markers, {})
 
     def test_trace_markers(self):
         size = 100
@@ -124,7 +124,7 @@ class qa_general_sink(gr_unittest.TestCase):
                             xunits="s", trace_markers=[("x", 2.04, 0), ("peak", 0, 0)])
         y = np.sin(np.linspace(0, np.pi, size)).astype(np.float32)  # peak mid-way
         sink.work([y], [])
-        sink._refresh()
+        sink.view._refresh()
         x1, y1 = sink.trace_marker(1)
         self.assertAlmostEqual(x1, 2.0)              # snapped to nearest sample
         self.assertAlmostEqual(y1, y[20], places=6)
@@ -134,39 +134,101 @@ class qa_general_sink(gr_unittest.TestCase):
         dx, dy = sink.trace_marker_delta()
         self.assertAlmostEqual(dx, x2 - x1)
         self.assertAlmostEqual(dy, y2 - y1, places=6)
-        self.assertTrue(sink._delta.isVisibleTo(sink.widget))
-        self.assertIn("T1", sink._tmarkers[1]["line"].label.format)
-        self.assertFalse(sink._tmarkers[2]["line"].movable)   # peak not draggable
+        self.assertTrue(sink.view._delta.isVisibleTo(sink.widget))
+        self.assertIn("T1", sink.view._tmarkers[1]["line"].label.format)
+        self.assertFalse(sink.view._tmarkers[2]["line"].movable)   # peak not draggable
         # move T1 via setter; dragging snaps to a sample
         sink.set_trace_marker(1, "x", 5.0, 0)
         _app.processEvents()
         self.assertAlmostEqual(sink.trace_marker(1)[0], 5.0)
-        sink._tmarkers[1]["line"].setValue(3.33)
-        sink._snap_tmarker(1)
+        sink.view._tmarkers[1]["line"].setValue(3.33)
+        sink.view._snap_tmarker(1)
         self.assertAlmostEqual(sink.trace_marker(1)[0], 3.3)
         # remove one -> delta hidden; clear all
         sink.remove_trace_marker(2)
         _app.processEvents()
         self.assertIsNone(sink.trace_marker_delta())
-        self.assertFalse(sink._delta.isVisibleTo(sink.widget))
-        sink._add_tmarker_here("peak")
-        self.assertEqual(sink._tmarkers[2]["mode"], "peak")
+        self.assertFalse(sink.view._delta.isVisibleTo(sink.widget))
+        sink.view._add_tmarker_here("peak")
+        self.assertEqual(sink.view._tmarkers[2]["mode"], "peak")
         sink.clear_trace_markers()
         _app.processEvents()
-        self.assertEqual(sink._tmarkers, {})
+        self.assertEqual(sink.view._tmarkers, {})
 
     def test_trace_marker_complex_trace_index(self):
         sink = general_sink(itype="complex", size=10,
                             trace_markers=[("x", 3, 1)])   # curve 1 = Im of input 0
         x = (np.arange(10) + 1j * 10 * np.arange(10)).astype(np.complex64)
         sink.work([x], [])
-        sink._refresh()
+        sink.view._refresh()
         self.assertAlmostEqual(sink.trace_marker(1)[1], 30.0)
 
     def test_trace_marker_before_data(self):
         sink = general_sink(trace_markers=[("peak", 0, 0)])
         self.assertIsNone(sink.trace_marker(1)[1])
         self.assertIsNone(sink.trace_marker_delta())
+
+    # ---------------------------------------------------------- vector mode
+    def test_vector_mode_shows_latest_vector(self):
+        n = 64
+        tb = gr.top_block()
+        sink = general_sink(mode="vector", size=n, x_start=-32.0, x_step=1.0,
+                            xlabel="Bin", xunits="", nconnections=2)
+        frames = [np.full(n, k, dtype=np.float32) for k in range(5)]
+        frames[-1] = np.arange(n, dtype=np.float32)
+        src = blocks.vector_source_f(np.concatenate(frames).tolist(), vlen=n)
+        src2 = blocks.vector_source_f(np.concatenate(frames).tolist(), vlen=n)
+        tb.connect(src, (sink, 0))
+        tb.connect(src2, (sink, 1))
+        tb.run()
+        np.testing.assert_allclose(sink._buf[0], np.arange(n))
+        sink.view._refresh()
+        np.testing.assert_allclose(sink.view._curves[0].xData, -32 + np.arange(n))
+        np.testing.assert_allclose(sink.view._curves[0].yData, np.arange(n))
+        self.assertEqual(sink.mode(), "vector")
+
+    def test_vector_mode_complex_and_peak_marker(self):
+        n = 128
+        sink = general_sink(mode="vector", itype="complex", size=n,
+                            x_start=-0.5, x_step=1.0 / n,
+                            trace_markers=[("peak", 0, 0)])
+        v = np.zeros(n, dtype=np.complex64)
+        v[100] = 3 + 4j
+        sink.work([np.stack([np.zeros(n, np.complex64), v])], [])
+        sink.view._refresh()
+        x, y = sink.trace_marker(1)
+        self.assertAlmostEqual(y, 3.0)
+        self.assertAlmostEqual(x, -0.5 + 100.0 / n)
+        self.assertEqual(sink.curve_names(), ["Data 0 Re", "Data 0 Im"])
+
+    def test_bad_mode_rejected(self):
+        with self.assertRaises(ValueError):
+            general_sink(mode="waterfall")
+
+    def test_x_axis_change_replots_last_frame(self):
+        sink = general_sink(size=10)
+        sink.work([np.arange(10, dtype=np.float32)], [])
+        sink.view._refresh()
+        sink.set_x_axis(100.0, 2.0)
+        _app.processEvents()
+        np.testing.assert_allclose(sink.view._curves[0].xData, 100 + 2 * np.arange(10))
+
+    def test_no_si_prefix_for_db(self):
+        sink = general_sink(yunits="dB", markers=[("h", -0.005, "")])
+        txt = sink.view._markers[1]["line"].label.textItem.toPlainText()
+        self.assertIn("-0.005 dB", txt)          # not "-5 mdB"
+        self.assertFalse(sink.view._plot.getAxis("left").autoSIPrefix)
+        sink.set_ylabel("Voltage", "V")
+        _app.processEvents()
+        self.assertTrue(sink.view._plot.getAxis("left").autoSIPrefix)
+
+    # ------------------------------------------------- widget without GNU Radio
+    def test_widget_standalone(self):
+        frames = [[np.ones(8)]]
+        w = GeneralPlot(size=8, source=lambda: frames.pop() if frames else None)
+        w._refresh()
+        np.testing.assert_allclose(w._curves[0].yData, np.ones(8))
+        w._refresh()   # no new frame -> no error
 
 
 if __name__ == "__main__":
