@@ -33,6 +33,23 @@ Float or complex input (complex plots Re and Im), multiple inputs.
 - At runtime: right-click → *Trace mode* (Clear/write, Average, Max hold, Min hold),
   *Reset trace*. Trace Mode and Averages are also live callbacks.
 
+**Trigger and run control** (block's *Trigger* tab):
+
+- **Trigger Mode:** *Free run* (no trigger), *Auto* (trigger, but update anyway after
+  0.5 s without one), or *Normal* (update only on a trigger).
+- **Level / Slope / Input:** rising or falling crossing of a level on one input (complex
+  input triggers on |x|).
+- **Stream mode** cuts a frame of *N* samples around each trigger, with *Pre-trigger*
+  (0–1) of the frame before the trigger point. Tip: set `X Start = -pre*N/samp_rate` so the
+  trigger sits at t = 0.
+- **Vector mode** keeps only vectors with a point past the level (e.g. spectra with a
+  peak above a threshold). Combined with *Average*, that's triggered averaging.
+- **Run / Single / Stop** buttons under the plot, with a status readout (`ARMED`,
+  `TRIG'D (n)`, `AUTO (untriggered)`, `STOPPED`). *Single* captures the next trigger and
+  freezes, so you can put cursors on it.
+- The trigger level shows as a draggable lime line (when Y is in input units); dragging
+  it moves the level. Right-click → *Trigger* switches mode.
+
 **X axis:** point *n* is plotted at `x = X Start + n * X Step`, so the X axis can be anything:
 
 | Plot | X Start | X Step | X Label / Units |
@@ -109,6 +126,8 @@ ctest --output-on-failure
 - `examples/general_sink_spectrum_demo.grc`: vector mode as a spectrum analyzer.
   FFT power goes in; the sink applies Power dB and 20-frame averaging, with a noise-floor
   marker and a peak cursor that follows a tone slider.
+- `examples/general_sink_trigger_demo.grc`: a noisy 1 kHz sine with a Normal rising
+  trigger, a trigger-level slider, a t = 0 marker and Run/Single/Stop.
 - `examples/general_sink_demo.grc`: a complex tone into the sink, with QT GUI Entry
 boxes that rename the Y axis live, a threshold marker driven by a slider, a
 vertical event marker, and two trace markers (one at X, one on the peak).
@@ -151,6 +170,11 @@ Use `mode="vector"` for vector input (`size` = vector length), and
 sink.set_trace_mode("max_hold")   # 'clear' | 'average' | 'max_hold' | 'min_hold'
 sink.set_avg_count(20)
 sink.reset_trace()
+
+sink.set_trigger(mode="normal", slope="rising", level=0.5, channel=0, pre=0.25)
+sink.single()        # capture one triggered frame, then stop
+sink.run_state()     # 'run' | 'single' | 'stop'
+sink.run()
 ```
 
 All setters are thread-safe (they're queued onto the Qt GUI thread).
@@ -160,6 +184,8 @@ All setters are thread-safe (they're queued onto the Qt GUI thread).
 - `plot_widget.py`: **GeneralPlot**, a Qt widget with no GNU Radio dependency. It owns
   the axes, labels, markers and cursors, and pulls frames (a list of y arrays, one per
   curve) from a `source` callable. You can use it on its own in any PyQt app.
+- `trigger.py`: **StreamTrigger** (level trigger with pre-trigger, frames that span
+  work() calls) and the vector-mode trigger. Pure numpy.
 - `processing.py`: **TraceProcessor**, the Y transform and trace modes. Pure numpy, no Qt
   or GNU Radio.
 - `general_sink.py`: the GNU Radio block. It reads stream or vector input, runs it through

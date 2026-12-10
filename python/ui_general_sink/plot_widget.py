@@ -96,6 +96,8 @@ class GeneralPlot(QtWidgets.QWidget):
         self._delta.setStyleSheet("font-family: monospace; padding: 2px 6px;")
         self._delta.setVisible(False)
         lay.addWidget(self._delta)
+        self._lay = lay
+        self._bar = None          # control bar, created on first add_button()
 
         curve_names = list(curve_names) or ["Data 0"]
         ncurves = len(curve_names)
@@ -216,7 +218,8 @@ class GeneralPlot(QtWidgets.QWidget):
         if o is None:              # "none"/"" removes the marker
             return
         if old is None:
-            color = _MARKER_COLORS[(n - 1) % len(_MARKER_COLORS)]
+            # marker 0 is reserved (the sink uses it for the trigger level)
+            color = (180, 255, 0) if n == 0 else _MARKER_COLORS[(n - 1) % len(_MARKER_COLORS)]
             line = pg.InfiniteLine(
                 pos=value, angle=0 if o == "h" else 90, movable=True,
                 pen=pg.mkPen(color, width=2, style=QtCore.Qt.DotLine),
@@ -442,6 +445,38 @@ class GeneralPlot(QtWidgets.QWidget):
             if value in acts:
                 acts[value].setChecked(True)
         return select
+
+    def add_button(self, text, callback, tooltip=""):
+        """Add a button to a control bar under the plot (GUI thread)."""
+        if self._bar is None:
+            self._bar = QtWidgets.QHBoxLayout()
+            self._bar.setContentsMargins(6, 0, 6, 2)
+            self._status = QtWidgets.QLabel()
+            self._status.setStyleSheet("font-family: monospace;")
+            self._bar.addWidget(self._status)
+            self._bar.addStretch(1)
+            self._lay.addLayout(self._bar)
+        b = QtWidgets.QPushButton(text)
+        b.setToolTip(tooltip)
+        b.setAutoDefault(False)
+        b.clicked.connect(lambda _c=False: callback())
+        self._bar.addWidget(b)
+        return b
+
+    def set_status(self, text):
+        """Show text at the left of the control bar (safe from any thread)."""
+        def apply():
+            if self._bar is not None and self._status.text() != text:
+                self._status.setText(text)
+        self.call_in_gui(apply)
+
+    def status(self):
+        return self._status.text() if self._bar is not None else ""
+
+    def marker_line(self, n):
+        """The pyqtgraph InfiniteLine of marker n, or None (GUI thread)."""
+        m = self._markers.get(n)
+        return None if m is None else m["line"]
 
     def curve_names(self):
         return [c.name() for c in self._curves]

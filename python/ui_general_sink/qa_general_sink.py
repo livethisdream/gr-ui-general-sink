@@ -12,9 +12,11 @@ from PyQt5 import QtWidgets
 
 try:
     from gnuradio.ui_general_sink import general_sink, GeneralPlot, TraceProcessor
+    from gnuradio.ui_general_sink.trigger import StreamTrigger, vector_trigger_mask
 except ImportError:  # running from the source tree
     sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
     from ui_general_sink import general_sink, GeneralPlot, TraceProcessor
+    from ui_general_sink.trigger import StreamTrigger, vector_trigger_mask
 
 _app = QtWidgets.QApplication.instance() or QtWidgets.QApplication(sys.argv)
 
@@ -325,6 +327,157 @@ class qa_general_sink_processing(gr_unittest.TestCase):
         texts = [a.text() for a in sink.view._plot.getViewBox().menu.actions()]
         self.assertIn("Trace mode", texts)
         self.assertIn("Reset trace", texts)
+
+
+
+class qa_stream_trigger(gr_unittest.TestCase):
+    """Trigger math, no Qt or flowgraph involved."""
+
+    def ramp_stream(self, period=100, cycles=5):
+        # sawtooth 0..0.99 so rising crossings of 0.5 are at known samples
+        return (np.arange(period * cycles) % period) / float(period)
+
+    def test_frames_aligned_with_pretrigger(self):
+        x = self.ramp_stream()
+        t = StreamTrigger(40, 1, np.float32, level=0.5, pre=0.25)
+        frames = t.feed(x[None, :])
+        self.assertGreaterEqual(len(frames), 4)
+        for f in frames:
+            self.assertEqual(f.shape, (1, 40))
+            self.assertLess(f[0, 9], 0.5)        # sample before the trigger point
+            self.assertGreaterEqual(f[0, 10], 0.5)  # trigger at index pre*size = 10
+
+    def test_frame_spanning_calls_and_no_overlap(self):
+        x = self.ramp_stream()
+        t = StreamTrigger(80, 1, np.float32, level=0.5, pre=0.5)
+        frames = []
+        for chunk in np.array_split(x, 37):      # awkward chunk sizes
+            frames += t.feed(chunk[None, :])
+        ref = StreamTrigger(80, 1, np.float32, level=0.5, pre=0.5).feed(x[None, :])
+        self.assertEqual(len(frames), len(ref))
+        for a, b in zip(frames, ref):
+            np.testing.assert_allclose(a, b)
+        for f in frames:
+            self.assertGreaterEqual(f[0, 40], 0.5)
+            self.assertLess(f[0, 39], 0.5)
+
+    def test_falling_slope_and_channel(self):
+        x = self.ramp_stream()
+        two = np.stack([np.zeros_like(x), x[::-1]])        # trigger on input 1
+        t = StreamTrigger(20, 2, np.float32, level=0.5, slope="falling",
+                          pre=0.0, channel=1)
+        f = t.feed(two)[0]
+        self.assertLessEqual(f[1, 0], 0.5)
+        np.testing.assert_allclose(f[0], 0)
+
+    def test_complex_uses_magnitude(self):
+        x = np.zeros(200, np.complex64)
+        x[120:] = 0.6j                           # |x| steps through 0.5 at 120
+        f = StreamTrigger(20, 1, np.complex64, level=0.5, pre=0.5).feed(x[None, :])[0]
+        self.assertEqual(abs(f[0, 9]), 0)
+        self.assertAlmostEqual(abs(f[0, 10]), 0.6, places=6)
+
+    def test_vector_mask(self):
+        frames = np.array([[0, 0.2], [0, 0.9], [-1, 0]])
+        np.testing.assert_array_equal(vector_trigger_mask(frames, 0.5), [0, 1, 0])
+        np.testing.assert_array_equal(vector_trigger_mask(frames, -0.5, "falling"), [0, 0, 1])
+
+
+class qa_general_sink_trigger(gr_unittest.TestCase):
+
+    def gsmod(self):
+        return sys.modules[general_sink.__module__]
+
+    def test_normal_trigger_stream(self):
+        sink = general_sink(size=40, trigger_mode="normal", trigger_level=0.5,
+                            trigger_pre=0.25)
+        x = ((np.arange(500) % 100) / 100.0).astype(np.float32)
+        sink.work([x], [])
+        sink.view._refresh()
+        y = sink.view._curves[0].yData
+        self.assertLess(y[9], 0.5)
+        self.assertGreaterEqual(y[10], 0.5)
+        self.assertGreater(sink.trigger_count(), 0)
+        self.assertTrue(sink.view.status().startswith("TRIG"))
+
+    def test_normal_no_trigger_no_update(self):
+        sink = general_sink(size=10, trigger_mode="normal", trigger_level=5.0)
+        sink.work([np.ones(100, np.float32)], [])
+        self.assertIsNone(sink._pull())
+        self.assertEqual(sink.view.status(), "ARMED")
+
+    def test_auto_falls_back_after_timeout(self):
+        mod = self.gsmod()
+        old = mod.AUTO_TIMEOUT
+        mod.AUTO_TIMEOUT = 0.0
+        try:
+            sink = general_sink(size=10, trigger_mode="auto", trigger_level=5.0)
+            sink.work([np.full(10, 2.0, np.float32)], [])
+            out = sink._pull()
+            np.testing.assert_allclose(out[0], 2.0)
+            _app.processEvents()
+            self.assertEqual(sink.view.status(), "AUTO (untriggered)")
+        finally:
+            mod.AUTO_TIMEOUT = old
+
+    def test_single_then_stopped(self):
+        sink = general_sink(size=20, trigger_mode="normal", trigger_level=0.5)
+        sink.single()
+        x = ((np.arange(1000) % 50) / 50.0).astype(np.float32)
+        sink.work([x], [])
+        self.assertEqual(sink.run_state(), "stop")
+        first = sink._pull()[0].copy()
+        sink.work([np.zeros(1000, np.float32)], [])   # dropped while stopped
+        self.assertIsNone(sink._pull())
+        self.assertEqual(sink.view.status(), "STOPPED")
+        sink.run()
+        self.assertEqual(sink.run_state(), "run")
+        self.assertGreaterEqual(first[5], 0.5)        # pre = 0.25 * 20
+
+    def test_single_free_run_stream(self):
+        sink = general_sink(size=8)
+        sink.single()
+        sink.work([np.arange(8, dtype=np.float32)], [])
+        np.testing.assert_allclose(sink._pull()[0], np.arange(8))
+        self.assertEqual(sink.run_state(), "stop")
+
+    def test_vector_trigger_keeps_crossing_frames(self):
+        n = 8
+        sink = general_sink(mode="vector", size=n, trigger_mode="normal",
+                            trigger_level=0.5, trace_mode="average", avg_count=100)
+        frames = np.zeros((4, n), np.float32)
+        frames[1, 3] = 1.0
+        frames[3, 3] = 3.0
+        sink.work([frames], [])
+        out = sink._pull()[0]
+        self.assertAlmostEqual(out[3], 2.0)          # average of the 2 triggered frames
+        self.assertEqual(sink.trigger_count(), 2)
+
+    def test_trigger_marker_and_drag(self):
+        sink = general_sink(trigger_mode="normal", trigger_level=0.3)
+        _app.processEvents()
+        line = sink.view.marker_line(0)
+        self.assertIsNotNone(line)
+        self.assertAlmostEqual(line.value(), 0.3)
+        line.setValue(0.7)
+        line.sigPositionChangeFinished.emit(line)    # what a mouse drag ends with
+        self.assertAlmostEqual(sink.trigger()[2], 0.7)
+        sink.set_trigger_mode("free")
+        _app.processEvents()
+        self.assertIsNone(sink.view.marker_line(0))
+        # no level line when Y is in dB (not input units)
+        db = general_sink(transform="mag_db", trigger_mode="normal")
+        _app.processEvents()
+        self.assertIsNone(db.view.marker_line(0))
+
+    def test_run_controls(self):
+        sink = general_sink()
+        texts = [w.text() for w in sink.view.findChildren(QtWidgets.QPushButton)]
+        self.assertEqual(texts, ["Run", "Single", "Stop"])
+        none = general_sink(run_controls=False)
+        self.assertEqual(none.view.findChildren(QtWidgets.QPushButton), [])
+        with self.assertRaises(ValueError):
+            general_sink(trigger_mode="edge")
 
 
 if __name__ == "__main__":

@@ -176,6 +176,46 @@ parameters:
     dtype: int
     default: '10'
     hide: ${ ('none' if trace_mode == 'average' else 'part') }
+-   id: trig_mode
+    label: Trigger Mode
+    category: Trigger
+    dtype: enum
+    default: free
+    options: [free, auto, normal]
+    option_labels: ['Free run', 'Auto', 'Normal']
+-   id: trig_slope
+    label: Trigger Slope
+    category: Trigger
+    dtype: enum
+    default: rising
+    options: [rising, falling]
+    option_labels: ['Rising', 'Falling']
+    hide: ${ ('all' if trig_mode == 'free' else 'none') }
+-   id: trig_level
+    label: Trigger Level
+    category: Trigger
+    dtype: real
+    default: '0'
+    hide: ${ ('all' if trig_mode == 'free' else 'none') }
+-   id: trig_channel
+    label: Trigger Input
+    category: Trigger
+    dtype: int
+    default: '0'
+    hide: ${ ('all' if trig_mode == 'free' else 'part') }
+-   id: trig_pre
+    label: Pre-trigger (0-1)
+    category: Trigger
+    dtype: real
+    default: '0.25'
+    hide: ${ ('all' if trig_mode == 'free' or mode == 'vector' else 'part') }
+-   id: run_controls
+    label: Run/Single/Stop Buttons
+    category: Trigger
+    dtype: bool
+    default: 'True'
+    options: ['True', 'False']
+    option_labels: ['Show', 'Hide']
 -   id: gui_hint
     label: GUI Hint
     dtype: gui_hint
@@ -192,6 +232,8 @@ asserts:
 - ${ size > 1 }
 - ${ x_step != 0 }
 - ${ avg_count >= 1 }
+- ${ 0 <= trig_pre <= 1 }
+- ${ 0 <= trig_channel < nconnections }
 
 templates:
     imports: from gnuradio import ui_general_sink
@@ -203,6 +245,7 @@ templates:
     - set_update_time(${update_time})
     - set_trace_mode('${trace_mode}')
     - set_avg_count(${avg_count})
+    - set_trigger('${trig_mode}', '${trig_slope}', ${trig_level}, ${trig_channel}, ${trig_pre})
     - set_marker(1, '${m1_type}', ${m1_value}, ${m1_text})
     - set_marker(2, '${m2_type}', ${m2_value}, ${m2_text})
     - set_trace_marker(1, '${t1_mode}', ${t1_x}, ${t1_trace})
@@ -218,6 +261,8 @@ templates:
             update_time=${update_time}, grid=${grid}, nconnections=${nconnections},
             markers=[('${m1_type}', ${m1_value}, ${m1_text}), ('${m2_type}', ${m2_value}, ${m2_text})],
             transform='${transform}', trace_mode='${trace_mode}', avg_count=${avg_count},
+            trigger_mode='${trig_mode}', trigger_slope='${trig_slope}', trigger_level=${trig_level},
+            trigger_channel=${trig_channel}, trigger_pre=${trig_pre}, run_controls=${run_controls},
             trace_markers=[('${t1_mode}', ${t1_x}, ${t1_trace}), ('${t2_mode}', ${t2_x}, ${t2_trace})])
         ${win} = self.${id}.widget
         ${gui_hint() % win}
@@ -229,6 +274,11 @@ documentation: |-
     Processing tab: Y Transform (magnitude, dB) and Trace Mode (average,
     max/min hold). Averages and holds are computed before the dB step.
     Right-click > Trace mode / Reset trace at runtime.
+    Trigger tab: Free run, Auto (updates anyway after 0.5 s without a trigger)
+    or Normal; level/slope on one input (complex: |x|). Stream mode cuts frames
+    around the trigger (Pre-trigger = fraction before it); vector mode keeps
+    vectors that cross the level. Run/Single/Stop buttons under the plot; the
+    trigger level line can be dragged.
     Point n is plotted at x = X Start + n * X Step
     (time: X Step = 1.0/samp_rate; sample index: 1; range bins: meters per bin).
     Markers: dotted horizontal (Y value) or vertical (X value) callout lines with
