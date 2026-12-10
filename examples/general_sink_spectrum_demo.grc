@@ -3,7 +3,8 @@ options:
     author: ''
     catch_exceptions: 'True'
     category: '[GRC Hier Blocks]'
-    description: General Sink in vector mode as a spectrum analyzer
+    description: 'General Sink in vector mode as a spectrum analyzer: power in, dB
+      + averaging in the sink'
     generate_options: qt_gui
     id: general_sink_spectrum_demo
     output_language: python
@@ -67,19 +68,6 @@ blocks:
     coordinate:
     - 376
     - 12
-    rotation: 0
-    state: enabled
-- name: import_math
-  id: import
-  parameters:
-    imports: import math
-  states:
-    bus_sink: false
-    bus_source: false
-    bus_structure: null
-    coordinate:
-    - 184
-    - 76
     rotation: 0
     state: enabled
 - name: analog_sig_source_x_0
@@ -196,11 +184,11 @@ blocks:
     - 200
     rotation: 0
     state: enabled
-- name: blocks_nlog10_ff_0
-  id: blocks_nlog10_ff
+- name: blocks_multiply_const_vxx_0
+  id: blocks_multiply_const_vxx
   parameters:
-    k: -20*math.log10(fft_len)
-    n: '10'
+    const: '[1.0/fft_len**2]*fft_len'
+    type: float
     vlen: fft_len
   states:
     bus_sink: false
@@ -243,6 +231,9 @@ blocks:
     t2_mode: x
     t2_x: '0'
     t2_trace: '0'
+    transform: pow_db
+    trace_mode: average
+    avg_count: '20'
   states:
     bus_sink: false
     bus_source: false
@@ -279,9 +270,9 @@ connections:
   - '0'
 - - blocks_complex_to_mag_squared_0
   - '0'
-  - blocks_nlog10_ff_0
+  - blocks_multiply_const_vxx_0
   - '0'
-- - blocks_nlog10_ff_0
+- - blocks_multiply_const_vxx_0
   - '0'
   - ui_general_sink_general_sink_0
   - '0'

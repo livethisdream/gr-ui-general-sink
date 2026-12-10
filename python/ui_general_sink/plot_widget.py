@@ -58,6 +58,7 @@ class _Bridge(QtCore.QObject):
     tmarker = QtCore.pyqtSignal(int, str, float, int)  # n, mode, x, trace
     tclear = QtCore.pyqtSignal()
     replot = QtCore.pyqtSignal()
+    call = QtCore.pyqtSignal(object)            # run a callable in the GUI thread
 
 
 _TRACE_COLORS = [(255, 255, 255), (255, 150, 40), (120, 200, 255), (200, 255, 80)]
@@ -137,6 +138,7 @@ class GeneralPlot(QtWidgets.QWidget):
         self._bridge.tmarker.connect(self._apply_tmarker)
         self._bridge.tclear.connect(self._apply_tclear)
         self._bridge.replot.connect(self._replot)
+        self._bridge.call.connect(lambda fn: fn())
 
         self._apply_label("x", xlabel, xunits)
         self._apply_label("y", ylabel, yunits)
@@ -400,6 +402,46 @@ class GeneralPlot(QtWidgets.QWidget):
 
     def set_x_step(self, x_step):
         self.set_x_axis(self._x_start, x_step)
+
+    # ------------------------------------------------------------ extension hooks
+    def call_in_gui(self, fn):
+        """Run fn() in the Qt GUI thread (safe from any thread)."""
+        self._bridge.call.emit(fn)
+
+    def add_menu_action(self, text, callback):
+        """Add an item to the plot's right-click menu (GUI thread)."""
+        menu = self._plot.getViewBox().menu
+        if not getattr(self, "_ext_sep", False):
+            menu.addSeparator()
+            self._ext_sep = True
+        act = menu.addAction(text)
+        act.triggered.connect(lambda _checked=False: callback())
+        return act
+
+    def add_menu_choice(self, title, options, current, callback):
+        """Add a submenu of exclusive, checkable choices (GUI thread).
+        options: [(label, value), ...]; callback(value) on selection.
+        Returns select(value), which updates the check mark (GUI thread)."""
+        menu = self._plot.getViewBox().menu
+        if not getattr(self, "_ext_sep", False):
+            menu.addSeparator()
+            self._ext_sep = True
+        sub = menu.addMenu(title)
+        group = QtWidgets.QActionGroup(sub)
+        group.setExclusive(True)
+        acts = {}
+        for label, value in options:
+            a = sub.addAction(label)
+            a.setCheckable(True)
+            a.setChecked(value == current)
+            a.triggered.connect(lambda _c=False, v=value: callback(v))
+            group.addAction(a)
+            acts[value] = a
+
+        def select(value):
+            if value in acts:
+                acts[value].setChecked(True)
+        return select
 
     def curve_names(self):
         return [c.name() for c in self._curves]

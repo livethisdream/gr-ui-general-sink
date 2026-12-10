@@ -12,8 +12,14 @@ Input modes
   vector : each input item is a vector of length `size` (FFT output, range
            profile, beam scan...); the plot shows the latest vector.
 
-Complex inputs become two curves each (Re, Im). Point n is plotted at
-x = x_start + n * x_step in both modes.
+Processing (processing.py) sits between input and plot:
+  transform  : none | mag | mag_db | pow_db
+  trace_mode : clear | average | max_hold | min_hold   (avg_count frames)
+In vector mode every input vector is processed; in stream mode the visible
+window is processed at each display update.
+
+Complex inputs with transform 'none' become two curves (Re, Im). Point n is
+plotted at x = x_start + n * x_step in both modes.
 """
 
 import threading
@@ -22,6 +28,10 @@ import numpy as np
 from gnuradio import gr
 
 from .plot_widget import GeneralPlot
+from .processing import TraceProcessor, TRACE_MODES
+
+_TRACE_LABELS = [("Clear/write", "clear"), ("Average", "average"),
+                 ("Max hold", "max_hold"), ("Min hold", "min_hold")]
 
 MODES = ("stream", "vector")
 
@@ -31,7 +41,8 @@ class general_sink(gr.sync_block):
                  name="", xlabel="Time", xunits="s", ylabel="Amplitude",
                  yunits="", ymin=-1.0, ymax=1.0, autoscale=False,
                  update_time=0.10, grid=True, nconnections=1, samp_rate=None,
-                 markers=(), trace_markers=(), mode="stream"):
+                 markers=(), trace_markers=(), mode="stream",
+                 transform="none", trace_mode="clear", avg_count=10):
         if mode not in MODES:
             raise ValueError(f"mode must be one of {MODES}, not {mode!r}")
         # samp_rate is a convenience for time plots: x_step = 1/samp_rate
@@ -50,10 +61,8 @@ class general_sink(gr.sync_block):
         self._lock = threading.Lock()
         self._buf = np.zeros((nconnections, self._size), dtype=dtype)
         self._fresh = False
-
-        names = []
-        for i in range(nconnections):
-            names += [f"Data {i} Re", f"Data {i} Im"] if self._complex else [f"Data {i}"]
+        self._proc = TraceProcessor(transform, trace_mode, avg_count)
+        names = self._proc.curve_names(nconnections, self._complex)
 
         # built in the GUI thread (top_block __init__)
         self.view = GeneralPlot(
@@ -64,13 +73,19 @@ class general_sink(gr.sync_block):
             trace_markers=trace_markers, source=self._pull)
         self.widget = self.view   # what GRC places in the layout
 
+        self._select_trace = self.view.add_menu_choice(
+            "Trace mode", _TRACE_LABELS, trace_mode, self.set_trace_mode)
+        self.view.add_menu_action("Reset trace", self.reset_trace)
+
     # ------------------------------------------------------------ input
     def work(self, input_items, output_items):
         n = len(input_items[0])
         with self._lock:
             if self._mode == "vector":
                 for i, x in enumerate(input_items):
-                    self._buf[i] = x[-1]          # latest vector wins
+                    self._buf[i] = x[-1]          # latest raw vector
+                # every vector goes through processing (averaging, holds)
+                self._proc.update(self._proc.to_linear(np.stack(input_items)))
             else:
                 s = self._size
                 if n >= s:
@@ -88,17 +103,43 @@ class general_sink(gr.sync_block):
         with self._lock:
             if not self._fresh:
                 return None
-            data = self._buf.copy()
             self._fresh = False
-        if not self._complex:
-            return list(data)
-        out = []
-        for row in data:
-            out += [row.real, row.imag]
-        return out
+            if self._mode == "stream":
+                # process the visible window once per display update
+                self._proc.update(self._proc.to_linear(self._buf[:, None, :]))
+            out = self._proc.output()
+        return None if out is None else list(out)
 
     def mode(self):
         return self._mode
+
+    # ------------------------------------------------------------ processing
+    def set_trace_mode(self, trace_mode):
+        """'clear' | 'average' | 'max_hold' | 'min_hold' (resets the trace)."""
+        with self._lock:
+            self._proc.set_trace_mode(trace_mode)
+            self._fresh = True
+        self.view.call_in_gui(lambda m=str(trace_mode): self._select_trace(m))
+
+    def trace_mode(self):
+        return self._proc.trace_mode()
+
+    def set_avg_count(self, n):
+        """Number of frames for 'average' mode."""
+        with self._lock:
+            self._proc.set_avg_count(n)
+
+    def avg_count(self):
+        return self._proc.avg_count()
+
+    def reset_trace(self):
+        """Restart averaging / holds from the next frame."""
+        with self._lock:
+            self._proc.reset()
+            self._fresh = True
+
+    def transform(self):
+        return self._proc.transform
 
 
 # The view API is exposed on the block so GRC callbacks and scripts can call

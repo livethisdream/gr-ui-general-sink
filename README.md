@@ -16,6 +16,23 @@ analyzer features (markers, cursors, deltas) on any kind of plot.
 
 Float or complex input (complex plots Re and Im), multiple inputs.
 
+**Processing** (block's *Processing* tab):
+
+| Setting | Options |
+|---|---|
+| Y Transform | None, Magnitude \|x\|, Magnitude dB (20·log10\|x\|), Power dB (10·log10\|x\|) |
+| Trace Mode | Clear/write, Average (N frames), Max hold, Min hold |
+
+- Averaging and holds happen **before** the dB step (on power), so averaged noise isn't
+  biased low the way averaging dB values is.
+- Average is a running mean of the first N frames, then exponential with α = 1/N, like a
+  spectrum analyzer's trace average.
+- In vector mode every input vector is processed, not just the ones that get drawn. In
+  stream mode the visible window is processed at each display update.
+- With a transform, complex input plots one curve per input instead of Re/Im.
+- At runtime: right-click → *Trace mode* (Clear/write, Average, Max hold, Min hold),
+  *Reset trace*. Trace Mode and Averages are also live callbacks.
+
 **X axis:** point *n* is plotted at `x = X Start + n * X Step`, so the X axis can be anything:
 
 | Plot | X Start | X Step | X Label / Units |
@@ -89,9 +106,9 @@ ctest --output-on-failure
 
 ## Examples
 
-- `examples/general_sink_spectrum_demo.grc`: vector mode as a spectrum analyzer
-  (tone + noise → FFT → dB), with a noise-floor marker and a peak cursor that follows a
-  tone slider.
+- `examples/general_sink_spectrum_demo.grc`: vector mode as a spectrum analyzer.
+  FFT power goes in; the sink applies Power dB and 20-frame averaging, with a noise-floor
+  marker and a peak cursor that follows a tone slider.
 - `examples/general_sink_demo.grc`: a complex tone into the sink, with QT GUI Entry
 boxes that rename the Y axis live, a threshold marker driven by a slider, a
 vertical event marker, and two trace markers (one at X, one on the peak).
@@ -127,7 +144,15 @@ sink.trace_marker_delta()                     # -> (dx, dy) = T2 - T1
 sink.clear_trace_markers()
 ```
 
-Use `mode="vector"` for vector input (`size` = vector length).
+Use `mode="vector"` for vector input (`size` = vector length), and
+`transform=`, `trace_mode=`, `avg_count=` for processing:
+
+```python
+sink.set_trace_mode("max_hold")   # 'clear' | 'average' | 'max_hold' | 'min_hold'
+sink.set_avg_count(20)
+sink.reset_trace()
+```
+
 All setters are thread-safe (they're queued onto the Qt GUI thread).
 
 ## Structure
@@ -135,5 +160,7 @@ All setters are thread-safe (they're queued onto the Qt GUI thread).
 - `plot_widget.py`: **GeneralPlot**, a Qt widget with no GNU Radio dependency. It owns
   the axes, labels, markers and cursors, and pulls frames (a list of y arrays, one per
   curve) from a `source` callable. You can use it on its own in any PyQt app.
-- `general_sink.py`: the GNU Radio block. It reads stream or vector input, turns it into
-  curves, and hands frames to GeneralPlot. New input modes only need changes here.
+- `processing.py`: **TraceProcessor**, the Y transform and trace modes. Pure numpy, no Qt
+  or GNU Radio.
+- `general_sink.py`: the GNU Radio block. It reads stream or vector input, runs it through
+  TraceProcessor, and hands frames to GeneralPlot. New input modes only need changes here.

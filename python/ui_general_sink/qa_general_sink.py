@@ -11,10 +11,10 @@ from gnuradio import gr, gr_unittest, blocks
 from PyQt5 import QtWidgets
 
 try:
-    from gnuradio.ui_general_sink import general_sink, GeneralPlot
+    from gnuradio.ui_general_sink import general_sink, GeneralPlot, TraceProcessor
 except ImportError:  # running from the source tree
     sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-    from ui_general_sink import general_sink, GeneralPlot
+    from ui_general_sink import general_sink, GeneralPlot, TraceProcessor
 
 _app = QtWidgets.QApplication.instance() or QtWidgets.QApplication(sys.argv)
 
@@ -231,5 +231,102 @@ class qa_general_sink(gr_unittest.TestCase):
         w._refresh()   # no new frame -> no error
 
 
+class qa_trace_processor(gr_unittest.TestCase):
+    """Processing math, no Qt or flowgraph involved."""
+
+    def feed(self, p, frames):
+        p.update(p.to_linear(np.asarray(frames)[None, :, :]))   # 1 input, k frames
+        return p.output()[0]
+
+    def test_transforms(self):
+        x = np.array([[3 + 4j, 0.1 + 0j]])
+        self.assertEqual(TraceProcessor("none").to_linear(x[:, None]).shape, (2, 1, 2))
+        np.testing.assert_allclose(self.feed(TraceProcessor("mag"), x), [5, 0.1])
+        np.testing.assert_allclose(self.feed(TraceProcessor("mag_db"), x),
+                                   [20 * np.log10(5), -20])
+        np.testing.assert_allclose(self.feed(TraceProcessor("pow_db"), [[100.0, 1e-3]]),
+                                   [20, -30])
+        self.assertEqual(TraceProcessor("mag_db").output(), None)
+        self.assertTrue(np.isfinite(self.feed(TraceProcessor("pow_db"), [[0.0]])).all())
+
+    def test_average_is_cumulative_then_exponential(self):
+        p = TraceProcessor("none", "average", avg_count=4)
+        out = self.feed(p, [[1.0], [2.0], [3.0], [4.0]])   # cumulative mean
+        self.assertAlmostEqual(out[0], 2.5)
+        out = self.feed(p, [[10.0]])                         # then alpha = 1/4
+        self.assertAlmostEqual(out[0], 2.5 + 0.25 * (10 - 2.5))
+        self.assertEqual(p.frames_seen(), 5)
+
+    def test_average_in_linear_domain(self):
+        # averaging |x|^2 then dB: mean power of 1 and 3 (V) is 5 -> 6.99 dB
+        p = TraceProcessor("mag_db", "average", avg_count=2)
+        self.assertAlmostEqual(self.feed(p, [[1.0], [3.0]])[0], 10 * np.log10(5), places=6)
+
+    def test_holds_and_reset(self):
+        p = TraceProcessor("none", "max_hold")
+        np.testing.assert_allclose(self.feed(p, [[1, 5], [3, 2]]), [3, 5])
+        np.testing.assert_allclose(self.feed(p, [[0, 9]]), [3, 9])
+        p.set_trace_mode("min_hold")          # mode change resets
+        np.testing.assert_allclose(self.feed(p, [[4, 4], [2, 6]]), [2, 4])
+        p.reset()
+        self.assertIsNone(p.output())
+        with self.assertRaises(ValueError):
+            p.set_trace_mode("peak")
+        with self.assertRaises(ValueError):
+            TraceProcessor("log")
+
+
+class qa_general_sink_processing(gr_unittest.TestCase):
+
+    def test_vector_mode_averages_every_vector(self):
+        n = 16
+        sink = general_sink(mode="vector", size=n, transform="pow_db",
+                            trace_mode="average", avg_count=100)
+        frames = np.array([np.full(n, v, np.float32) for v in (1.0, 3.0)])
+        sink.work([frames], [])               # two vectors in one call
+        sink.view._refresh()
+        np.testing.assert_allclose(sink.view._curves[0].yData, 10 * np.log10(2.0), rtol=1e-6)
+        self.assertEqual(sink.curve_names(), ["Data 0 dB"])
+
+    def test_complex_magnitude_is_one_curve(self):
+        sink = general_sink(itype="complex", mode="vector", size=4, transform="mag",
+                            nconnections=2)
+        self.assertEqual(len(sink.view._curves), 2)
+        v = np.array([[3 + 4j] * 4], np.complex64)
+        sink.work([v, 2 * v], [])
+        sink.view._refresh()
+        np.testing.assert_allclose(sink.view._curves[1].yData, 10.0)
+
+    def test_stream_max_hold_and_runtime_switch(self):
+        sink = general_sink(size=4, trace_mode="max_hold")
+        sink.work([np.array([1, 5, 1, 1], np.float32)], [])
+        sink.view._refresh()
+        sink.work([np.array([2, 2, 2, 2], np.float32)], [])
+        sink.view._refresh()
+        np.testing.assert_allclose(sink.view._curves[0].yData, [2, 5, 2, 2])
+        sink.set_trace_mode("clear")
+        _app.processEvents()
+        sink.view._refresh()
+        np.testing.assert_allclose(sink.view._curves[0].yData, [2, 2, 2, 2])
+        self.assertEqual(sink.trace_mode(), "clear")
+        sink.set_avg_count(7)
+        self.assertEqual(sink.avg_count(), 7)
+
+    def test_reset_trace(self):
+        sink = general_sink(mode="vector", size=2, trace_mode="max_hold")
+        sink.work([np.array([[9, 9]], np.float32)], [])
+        sink.reset_trace()
+        sink.work([np.array([[1, 2]], np.float32)], [])
+        sink.view._refresh()
+        np.testing.assert_allclose(sink.view._curves[0].yData, [1, 2])
+
+    def test_menu_has_trace_controls(self):
+        sink = general_sink()
+        texts = [a.text() for a in sink.view._plot.getViewBox().menu.actions()]
+        self.assertIn("Trace mode", texts)
+        self.assertIn("Reset trace", texts)
+
+
 if __name__ == "__main__":
-    gr_unittest.run(qa_general_sink)
+    import unittest
+    unittest.main(verbosity=2)

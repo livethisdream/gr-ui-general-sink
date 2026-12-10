@@ -156,6 +156,26 @@ parameters:
     dtype: int
     default: '0'
     hide: ${ ('all' if t2_mode == 'none' else 'part') }
+-   id: transform
+    label: Y Transform
+    category: Processing
+    dtype: enum
+    default: none
+    options: [none, mag, mag_db, pow_db]
+    option_labels: ['None', 'Magnitude |x|', 'Magnitude dB (20 log10|x|)', 'Power dB (10 log10|x|)']
+-   id: trace_mode
+    label: Trace Mode
+    category: Processing
+    dtype: enum
+    default: clear
+    options: [clear, average, max_hold, min_hold]
+    option_labels: ['Clear/write', 'Average', 'Max hold', 'Min hold']
+-   id: avg_count
+    label: Averages
+    category: Processing
+    dtype: int
+    default: '10'
+    hide: ${ ('none' if trace_mode == 'average' else 'part') }
 -   id: gui_hint
     label: GUI Hint
     dtype: gui_hint
@@ -171,6 +191,7 @@ asserts:
 - ${ nconnections > 0 }
 - ${ size > 1 }
 - ${ x_step != 0 }
+- ${ avg_count >= 1 }
 
 templates:
     imports: from gnuradio import ui_general_sink
@@ -180,6 +201,8 @@ templates:
     - set_y_axis(${ymin}, ${ymax})
     - set_x_axis(${x_start}, ${x_step})
     - set_update_time(${update_time})
+    - set_trace_mode('${trace_mode}')
+    - set_avg_count(${avg_count})
     - set_marker(1, '${m1_type}', ${m1_value}, ${m1_text})
     - set_marker(2, '${m2_type}', ${m2_value}, ${m2_text})
     - set_trace_marker(1, '${t1_mode}', ${t1_x}, ${t1_trace})
@@ -194,6 +217,7 @@ templates:
             ymin=${ymin}, ymax=${ymax}, autoscale=${autoscale},
             update_time=${update_time}, grid=${grid}, nconnections=${nconnections},
             markers=[('${m1_type}', ${m1_value}, ${m1_text}), ('${m2_type}', ${m2_value}, ${m2_text})],
+            transform='${transform}', trace_mode='${trace_mode}', avg_count=${avg_count},
             trace_markers=[('${t1_mode}', ${t1_x}, ${t1_trace}), ('${t2_mode}', ${t2_x}, ${t2_trace})])
         ${win} = self.${id}.widget
         ${gui_hint() % win}
@@ -202,6 +226,9 @@ documentation: |-
     Analyzer-style sink with a general X axis, editable labels and markers.
     Input Mode: Stream scrolls through the last N samples; Vector shows the
     latest vector (FFT output, range profile, beam scan...) per input item.
+    Processing tab: Y Transform (magnitude, dB) and Trace Mode (average,
+    max/min hold). Averages and holds are computed before the dB step.
+    Right-click > Trace mode / Reset trace at runtime.
     Point n is plotted at x = X Start + n * X Step
     (time: X Step = 1.0/samp_rate; sample index: 1; range bins: meters per bin).
     Markers: dotted horizontal (Y value) or vertical (X value) callout lines with
