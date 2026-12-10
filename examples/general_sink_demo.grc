@@ -77,6 +77,27 @@ blocks:
     coordinate: [448, 12]
     rotation: 0
     state: enabled
+- name: thresh
+  id: variable_qtgui_range
+  parameters:
+    comment: ''
+    gui_hint: (2,0,1,2)
+    label: Threshold marker
+    min_len: '200'
+    orient: QtCore.Qt.Horizontal
+    rangeType: float
+    start: '-1'
+    step: '0.01'
+    stop: '1'
+    value: '0.7'
+    widget: counter_slider
+  states:
+    bus_sink: false
+    bus_source: false
+    bus_structure: null
+    coordinate: [600, 12]
+    rotation: 0
+    state: enabled
 - name: analog_sig_source_x_0
   id: analog_sig_source_x
   parameters:
@@ -130,6 +151,12 @@ blocks:
     comment: ''
     grid: 'True'
     gui_hint: (1,0,1,2)
+    m1_text: '"Threshold"'
+    m1_type: h
+    m1_value: thresh
+    m2_text: '"Event"'
+    m2_type: v
+    m2_value: 10e-3
     name: '"General Sink"'
     nconnections: '1'
     size: '1024'

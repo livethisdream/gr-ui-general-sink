@@ -84,6 +84,40 @@ class qa_general_sink(gr_unittest.TestCase):
         sink = general_sink(samp_rate=1e3)
         self.assertEqual(sink.x_axis(), (0.0, 1e-3))
 
+    def test_markers(self):
+        sink = general_sink(yunits="V", xunits="s",
+                            markers=[("h", 0.5, "Threshold"), ("v", 2e-3, "")])
+        self.assertEqual(sink.marker(1), ("h", 0.5, "Threshold"))
+        self.assertEqual(sink.marker(2), ("v", 2e-3, ""))
+        self.assertIn("Threshold", sink._markers[1]["line"].label.format)
+        self.assertEqual(sink._markers[1]["line"].angle, 0)
+        self.assertEqual(sink._markers[2]["line"].angle, 90)
+        # move, switch orientation, remove -- via thread-safe setters
+        sink.set_marker(1, "h", -0.25, "Floor")
+        sink.set_marker(2, "h", 0.1)
+        _app.processEvents()
+        self.assertEqual(sink.marker(1), ("h", -0.25, "Floor"))
+        self.assertEqual(sink._markers[2]["line"].angle, 0)
+        sink.remove_marker(2)
+        _app.processEvents()
+        self.assertIsNone(sink.marker(2))
+        # units change updates the readout; braces in text are safe
+        sink.set_marker(1, "h", 0.5, "{odd}")
+        sink.set_ylabel("Power", "W")
+        _app.processEvents()
+        self.assertIn("W", sink._markers[1]["line"].label.textItem.toPlainText())
+        self.assertIn("{odd}", sink._markers[1]["line"].label.textItem.toPlainText())
+        # runtime add from the context menu + clear
+        sink._add_marker_here("v")
+        self.assertEqual(sink.marker(2)[0], "v")
+        sink.clear_markers()
+        _app.processEvents()
+        self.assertEqual(sink._markers, {})
+
+    def test_marker_off_ignored(self):
+        sink = general_sink(markers=[("none", 1.0, ""), ("none", 0.0, "")])
+        self.assertEqual(sink._markers, {})
+
 
 if __name__ == "__main__":
     gr_unittest.run(qa_general_sink)

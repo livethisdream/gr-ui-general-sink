@@ -74,6 +74,44 @@ parameters:
     dtype: int
     default: '1'
     hide: part
+-   id: m1_type
+    label: Marker 1
+    category: Markers
+    dtype: enum
+    default: none
+    options: [none, h, v]
+    option_labels: ['Off', 'Horizontal (Y value)', 'Vertical (X value)']
+-   id: m1_value
+    label: Marker 1 Value
+    category: Markers
+    dtype: real
+    default: '0'
+    hide: ${ ('all' if m1_type == 'none' else 'none') }
+-   id: m1_text
+    label: Marker 1 Text
+    category: Markers
+    dtype: string
+    default: '""'
+    hide: ${ ('all' if m1_type == 'none' else 'none') }
+-   id: m2_type
+    label: Marker 2
+    category: Markers
+    dtype: enum
+    default: none
+    options: [none, h, v]
+    option_labels: ['Off', 'Horizontal (Y value)', 'Vertical (X value)']
+-   id: m2_value
+    label: Marker 2 Value
+    category: Markers
+    dtype: real
+    default: '0'
+    hide: ${ ('all' if m2_type == 'none' else 'none') }
+-   id: m2_text
+    label: Marker 2 Text
+    category: Markers
+    dtype: string
+    default: '""'
+    hide: ${ ('all' if m2_type == 'none' else 'none') }
 -   id: gui_hint
     label: GUI Hint
     dtype: gui_hint
@@ -97,6 +135,8 @@ templates:
     - set_y_axis(${ymin}, ${ymax})
     - set_x_axis(${x_start}, ${x_step})
     - set_update_time(${update_time})
+    - set_marker(1, '${m1_type}', ${m1_value}, ${m1_text})
+    - set_marker(2, '${m2_type}', ${m2_value}, ${m2_text})
     make: |-
         <%
             win = 'self._%s_win'%id
@@ -105,7 +145,8 @@ templates:
             itype='${type}', size=${size}, x_start=${x_start}, x_step=${x_step}, name=${name},
             xlabel=${xlabel}, xunits=${xunits}, ylabel=${ylabel}, yunits=${yunits},
             ymin=${ymin}, ymax=${ymax}, autoscale=${autoscale},
-            update_time=${update_time}, grid=${grid}, nconnections=${nconnections})
+            update_time=${update_time}, grid=${grid}, nconnections=${nconnections},
+            markers=[('${m1_type}', ${m1_value}, ${m1_text}), ('${m2_type}', ${m2_value}, ${m2_text})])
         ${win} = self.${id}.widget
         ${gui_hint() % win}
 
@@ -113,6 +154,8 @@ documentation: |-
     Streaming sink with a general X axis and editable axis labels.
     Point n is plotted at x = X Start + n * X Step
     (time: X Step = 1.0/samp_rate; sample index: 1; range bins: meters per bin).
+    Markers: dotted horizontal (Y value) or vertical (X value) callout lines with
+    a value readout. Drag to move; right-click > Add marker / Clear markers.
     Runtime: double-click an axis (or right-click > Edit X/Y label...).
     Enter "Label [units]" to set units; pyqtgraph auto-scales SI prefixes (s -> ms, us).
 

@@ -28,6 +28,14 @@ X Start and X Step are live callbacks, so a QT GUI Range can rescale the axis wh
 - **At runtime:** double-click an axis, or right-click the plot → *Edit X/Y label…*.
   Enter `Voltage [mV]` to set the label and units together.
 
+**Markers:** up to two dotted callout lines, set on the block's *Markers* tab in GRC:
+
+- **Horizontal** marks a Y value (e.g. a threshold); **Vertical** marks an X value (e.g. an event time).
+- Each shows its value in the axis units (e.g. `Threshold: 400 mV`), with optional text.
+- Marker values are live callbacks, so a QT GUI Range can move a threshold line while it runs.
+- At runtime: drag a marker to move it, or right-click → *Add horizontal/vertical marker*,
+  *Clear markers*.
+
 Also supports float or complex input (complex plots Re/Im), multiple inputs, autoscale or
 fixed Y range, adjustable update period, and GUI Hint placement.
 
@@ -62,7 +70,8 @@ ctest --output-on-failure
 ## Example
 
 `examples/general_sink_demo.grc`: a complex tone into the sink, with QT GUI Entry
-boxes that rename the Y axis live.
+boxes that rename the Y axis live, a threshold marker driven by a slider, and a
+vertical event marker.
 
 ## Python API
 
@@ -83,6 +92,11 @@ sink.set_x_start(0.0)
 sink.set_x_step(1.0)
 sink.set_samp_rate(1e6)      # shortcut for set_x_step(1/1e6)
 sink.set_update_time(0.05)
+sink.set_marker(1, "h", 0.5, "Threshold")   # 'h' = Y value, 'v' = X value
+sink.set_marker(2, "v", 10e-3, "Event")
+sink.marker(1)                              # -> ('h', 0.5, 'Threshold')
+sink.remove_marker(2)
+sink.clear_markers()
 ```
 
 All setters are thread-safe (they're queued onto the Qt GUI thread).

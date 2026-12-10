@@ -8,6 +8,10 @@ axis (point n at x = x_start + n*x_step) and editable X/Y labels and units:
   * edited at runtime: double-click an axis, or right-click > "Edit X/Y label..."
     Type "Voltage [mV]" to set both the label and units.
 
+Markers: dotted horizontal (constant Y) or vertical (constant X) reference lines
+with a value readout and optional text. Set them in GRC, by callback
+(set_marker), or at runtime (right-click > Add marker; drag to move).
+
 Requires: pyqtgraph  (sudo apt install python3-pyqtgraph)
 """
 
@@ -43,6 +47,12 @@ class _Bridge(QtCore.QObject):
     yrange = QtCore.pyqtSignal(float, float)
     period = QtCore.pyqtSignal(float)
     xrange = QtCore.pyqtSignal(float, float)
+    marker = QtCore.pyqtSignal(int, str, float, str)  # n, orient, value, text
+    clear = QtCore.pyqtSignal()
+
+
+_MARKER_COLORS = [(255, 200, 0), (255, 80, 255), (80, 255, 120), (255, 255, 255)]
+_ORIENT = {"h": "h", "horizontal": "h", "v": "v", "vertical": "v"}
 
 
 class general_sink(gr.sync_block):
@@ -50,7 +60,7 @@ class general_sink(gr.sync_block):
                  name="",
                  xlabel="Time", xunits="s", ylabel="Amplitude", yunits="",
                  ymin=-1.0, ymax=1.0, autoscale=False, update_time=0.10,
-                 grid=True, nconnections=1, samp_rate=None):
+                 grid=True, nconnections=1, samp_rate=None, markers=()):
         # samp_rate is a convenience for time plots: x_step = 1/samp_rate
         if samp_rate:
             x_step = 1.0 / float(samp_rate)
@@ -98,12 +108,21 @@ class general_sink(gr.sync_block):
             lambda: self._edit_label("bottom"))
         vb.menu.addAction("Edit Y label...").triggered.connect(
             lambda: self._edit_label("left"))
+        vb.menu.addSeparator()
+        vb.menu.addAction("Add horizontal marker").triggered.connect(
+            lambda: self._add_marker_here("h"))
+        vb.menu.addAction("Add vertical marker").triggered.connect(
+            lambda: self._add_marker_here("v"))
+        vb.menu.addAction("Clear markers").triggered.connect(self._apply_clear)
+        self._markers = {}   # n -> {"line": InfiniteLine, "orient": "h"/"v", "text": str}
 
         self._bridge = _Bridge()
         self._bridge.label.connect(self._apply_label)
         self._bridge.yrange.connect(self._apply_yrange)
         self._bridge.period.connect(self._apply_period)
         self._bridge.xrange.connect(self._apply_xrange)
+        self._bridge.marker.connect(self._apply_marker)
+        self._bridge.clear.connect(self._apply_clear)
 
         self._apply_label("x", xlabel, xunits)
         self._apply_label("y", ylabel, yunits)
@@ -112,6 +131,11 @@ class general_sink(gr.sync_block):
         else:
             self._apply_yrange(ymin, ymax)
         self._apply_xrange(self._t[0], self._t[-1])
+        # markers: sequence of (orient, value[, text]); index i -> marker i+1
+        for n, m in enumerate(markers or (), start=1):
+            if m:
+                orient, value, text = (tuple(m) + ("",))[:3]
+                self._apply_marker(n, orient, float(value), str(text))
 
         self._timer = QtCore.QTimer(self.widget)
         self._timer.timeout.connect(self._refresh)
@@ -169,6 +193,59 @@ class general_sink(gr.sync_block):
         self._labels[axis] = [text, units]
         self._plot.setLabel("bottom" if axis == "x" else "left",
                             text, units=units or None)
+        for n in list(getattr(self, "_markers", {})):
+            self._update_marker_label(n)
+
+    # ------------------------------------------------------------ markers
+    def _apply_marker(self, n, orient, value, text=""):
+        o = _ORIENT.get(str(orient).lower())
+        old = self._markers.pop(n, None)
+        if old is not None and (o is None or old["orient"] != o):
+            self._plot.removeItem(old["line"])
+            old = None
+        if o is None:              # "none"/"" removes the marker
+            return
+        if old is None:
+            color = _MARKER_COLORS[(n - 1) % len(_MARKER_COLORS)]
+            line = pg.InfiniteLine(
+                pos=value, angle=0 if o == "h" else 90, movable=True,
+                pen=pg.mkPen(color, width=2, style=QtCore.Qt.DotLine),
+                hoverPen=pg.mkPen(color, width=3, style=QtCore.Qt.DotLine),
+                label="", labelOpts={"color": color, "movable": True,
+                                     "position": 0.55 if o == "h" else 0.9,
+                                     "anchors": [(0, 1), (0, 1)] if o == "h"
+                                     else [(0, 0.5), (0, 0.5)],
+                                     "fill": (0, 0, 0, 160)})
+            line.setZValue(10)
+            line.sigPositionChanged.connect(lambda _l, n=n: self._update_marker_label(n))
+            self._plot.addItem(line, ignoreBounds=True)
+            old = {"line": line, "orient": o}
+        old["text"] = text
+        self._markers[n] = old
+        old["line"].setValue(value)
+        self._update_marker_label(n)
+
+    def _update_marker_label(self, n):
+        m = self._markers.get(n)
+        if m is None:
+            return
+        units = self._labels["y" if m["orient"] == "h" else "x"][1]
+        val = pg.siFormat(m["line"].value(), suffix=units) if units \
+            else f"{m['line'].value():.4g}"
+        txt = f"{m['text']}: {val}" if m["text"] else f"M{n}: {val}"
+        m["line"].label.setFormat(txt.replace("{", "{{").replace("}", "}}"))
+
+    def _add_marker_here(self, orient):
+        (x0, x1), (y0, y1) = self._plot.getViewBox().viewRange()
+        n = 1
+        while n in self._markers:
+            n += 1
+        self._apply_marker(n, orient, (y0 + y1) / 2 if orient == "h" else (x0 + x1) / 2)
+
+    def _apply_clear(self):
+        for m in self._markers.values():
+            self._plot.removeItem(m["line"])
+        self._markers.clear()
 
     def _apply_yrange(self, ymin, ymax):
         self._plot.setYRange(ymin, ymax, padding=0)
@@ -219,6 +296,22 @@ class general_sink(gr.sync_block):
 
     def x_axis(self):
         return (self._x_start, self._x_step)
+
+    def set_marker(self, n, orient, value=0.0, text=""):
+        """Place marker n: orient 'h' (constant Y) or 'v' (constant X);
+        'none' or '' removes it. text is an optional callout label."""
+        self._bridge.marker.emit(int(n), str(orient or ""), float(value), str(text))
+
+    def remove_marker(self, n):
+        self.set_marker(n, "none")
+
+    def clear_markers(self):
+        self._bridge.clear.emit()
+
+    def marker(self, n):
+        """(orient, value, text) for marker n, or None."""
+        m = self._markers.get(n)
+        return None if m is None else (m["orient"], m["line"].value(), m["text"])
 
     def set_samp_rate(self, samp_rate):
         """Convenience for time plots: x_step = 1/samp_rate."""
