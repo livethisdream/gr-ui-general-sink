@@ -97,6 +97,9 @@ Found in GRC under **Core → UI**.
 
 ## Install
 
+Latest release: **v0.1.0** (see [CHANGELOG.md](CHANGELOG.md)). To install a release,
+check out its tag first: `git checkout v0.1.0`.
+
 ```bash
 sudo apt install python3-pyqtgraph
 git clone https://github.com/livethisdream/gr-ui-general-sink.git
