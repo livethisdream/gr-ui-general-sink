@@ -112,6 +112,44 @@ parameters:
     dtype: string
     default: '""'
     hide: ${ ('all' if m2_type == 'none' else 'none') }
+-   id: t1_mode
+    label: Trace Marker 1
+    category: Markers
+    dtype: enum
+    default: none
+    options: [none, x, peak]
+    option_labels: ['Off', 'At X', 'Peak']
+-   id: t1_x
+    label: Trace Marker 1 X
+    category: Markers
+    dtype: real
+    default: '0'
+    hide: ${ ('none' if t1_mode == 'x' else 'all') }
+-   id: t1_trace
+    label: Trace Marker 1 Trace
+    category: Markers
+    dtype: int
+    default: '0'
+    hide: ${ ('all' if t1_mode == 'none' else 'part') }
+-   id: t2_mode
+    label: Trace Marker 2
+    category: Markers
+    dtype: enum
+    default: none
+    options: [none, x, peak]
+    option_labels: ['Off', 'At X', 'Peak']
+-   id: t2_x
+    label: Trace Marker 2 X
+    category: Markers
+    dtype: real
+    default: '0'
+    hide: ${ ('none' if t2_mode == 'x' else 'all') }
+-   id: t2_trace
+    label: Trace Marker 2 Trace
+    category: Markers
+    dtype: int
+    default: '0'
+    hide: ${ ('all' if t2_mode == 'none' else 'part') }
 -   id: gui_hint
     label: GUI Hint
     dtype: gui_hint
@@ -137,6 +175,8 @@ templates:
     - set_update_time(${update_time})
     - set_marker(1, '${m1_type}', ${m1_value}, ${m1_text})
     - set_marker(2, '${m2_type}', ${m2_value}, ${m2_text})
+    - set_trace_marker(1, '${t1_mode}', ${t1_x}, ${t1_trace})
+    - set_trace_marker(2, '${t2_mode}', ${t2_x}, ${t2_trace})
     make: |-
         <%
             win = 'self._%s_win'%id
@@ -146,7 +186,8 @@ templates:
             xlabel=${xlabel}, xunits=${xunits}, ylabel=${ylabel}, yunits=${yunits},
             ymin=${ymin}, ymax=${ymax}, autoscale=${autoscale},
             update_time=${update_time}, grid=${grid}, nconnections=${nconnections},
-            markers=[('${m1_type}', ${m1_value}, ${m1_text}), ('${m2_type}', ${m2_value}, ${m2_text})])
+            markers=[('${m1_type}', ${m1_value}, ${m1_text}), ('${m2_type}', ${m2_value}, ${m2_text})],
+            trace_markers=[('${t1_mode}', ${t1_x}, ${t1_trace}), ('${t2_mode}', ${t2_x}, ${t2_trace})])
         ${win} = self.${id}.widget
         ${gui_hint() % win}
 
@@ -156,6 +197,9 @@ documentation: |-
     (time: X Step = 1.0/samp_rate; sample index: 1; range bins: meters per bin).
     Markers: dotted horizontal (Y value) or vertical (X value) callout lines with
     a value readout. Drag to move; right-click > Add marker / Clear markers.
+    Trace markers: cursors on a trace that read out (x, y) at a chosen X or at
+    the peak; with two on, dX/dY is shown under the plot. Trace index counts
+    curves in legend order (complex input i: 2i = Re, 2i+1 = Im).
     Runtime: double-click an axis (or right-click > Edit X/Y label...).
     Enter "Label [units]" to set units; pyqtgraph auto-scales SI prefixes (s -> ms, us).
 

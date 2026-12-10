@@ -36,6 +36,16 @@ X Start and X Step are live callbacks, so a QT GUI Range can rescale the axis wh
 - At runtime: drag a marker to move it, or right-click → *Add horizontal/vertical marker*,
   *Clear markers*.
 
+**Trace markers:** up to two scope-style cursors (T1, T2) that sit on a trace and read out
+its value, also on the *Markers* tab:
+
+- **At X:** reads the trace at a chosen X; drag it and it snaps to the nearest sample.
+- **Peak:** follows the trace's maximum as the data streams.
+- Readouts use the axis units (e.g. `T1: 5 ms, 383 mV`). With both on, `T2 − T1` (ΔX, ΔY)
+  is shown under the plot.
+- *Trace* picks the curve in legend order (complex input *i*: `2i` = Re, `2i+1` = Im).
+- At runtime: right-click → *Add trace marker*, *Add peak marker*, *Clear trace markers*.
+
 Also supports float or complex input (complex plots Re/Im), multiple inputs, autoscale or
 fixed Y range, adjustable update period, and GUI Hint placement.
 
@@ -70,8 +80,8 @@ ctest --output-on-failure
 ## Example
 
 `examples/general_sink_demo.grc`: a complex tone into the sink, with QT GUI Entry
-boxes that rename the Y axis live, a threshold marker driven by a slider, and a
-vertical event marker.
+boxes that rename the Y axis live, a threshold marker driven by a slider, a
+vertical event marker, and two trace markers (one at X, one on the peak).
 
 ## Python API
 
@@ -97,6 +107,11 @@ sink.set_marker(2, "v", 10e-3, "Event")
 sink.marker(1)                              # -> ('h', 0.5, 'Threshold')
 sink.remove_marker(2)
 sink.clear_markers()
+sink.set_trace_marker(1, "x", 5e-3, trace=0)   # 'x' | 'peak' | 'none'
+sink.set_trace_marker(2, "peak")
+sink.trace_marker(1)                          # -> (x, y) at the cursor
+sink.trace_marker_delta()                     # -> (dx, dy) = T2 - T1
+sink.clear_trace_markers()
 ```
 
 All setters are thread-safe (they're queued onto the Qt GUI thread).

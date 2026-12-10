@@ -158,6 +158,12 @@ blocks:
     m2_type: v
     m2_value: 10e-3
     name: '"General Sink"'
+    t1_mode: x
+    t1_trace: '0'
+    t1_x: 5e-3
+    t2_mode: peak
+    t2_trace: '0'
+    t2_x: '0'
     nconnections: '1'
     size: '1024'
     type: complex

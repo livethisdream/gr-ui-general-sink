@@ -118,6 +118,56 @@ class qa_general_sink(gr_unittest.TestCase):
         sink = general_sink(markers=[("none", 1.0, ""), ("none", 0.0, "")])
         self.assertEqual(sink._markers, {})
 
+    def test_trace_markers(self):
+        size = 100
+        sink = general_sink(size=size, x_start=0.0, x_step=0.1, yunits="V",
+                            xunits="s", trace_markers=[("x", 2.04, 0), ("peak", 0, 0)])
+        y = np.sin(np.linspace(0, np.pi, size)).astype(np.float32)  # peak mid-way
+        sink.work([y], [])
+        sink._refresh()
+        x1, y1 = sink.trace_marker(1)
+        self.assertAlmostEqual(x1, 2.0)              # snapped to nearest sample
+        self.assertAlmostEqual(y1, y[20], places=6)
+        x2, y2 = sink.trace_marker(2)
+        self.assertAlmostEqual(y2, y.max(), places=6)
+        self.assertAlmostEqual(x2, 0.1 * int(np.argmax(y)))
+        dx, dy = sink.trace_marker_delta()
+        self.assertAlmostEqual(dx, x2 - x1)
+        self.assertAlmostEqual(dy, y2 - y1, places=6)
+        self.assertTrue(sink._delta.isVisibleTo(sink.widget))
+        self.assertIn("T1", sink._tmarkers[1]["line"].label.format)
+        self.assertFalse(sink._tmarkers[2]["line"].movable)   # peak not draggable
+        # move T1 via setter; dragging snaps to a sample
+        sink.set_trace_marker(1, "x", 5.0, 0)
+        _app.processEvents()
+        self.assertAlmostEqual(sink.trace_marker(1)[0], 5.0)
+        sink._tmarkers[1]["line"].setValue(3.33)
+        sink._snap_tmarker(1)
+        self.assertAlmostEqual(sink.trace_marker(1)[0], 3.3)
+        # remove one -> delta hidden; clear all
+        sink.remove_trace_marker(2)
+        _app.processEvents()
+        self.assertIsNone(sink.trace_marker_delta())
+        self.assertFalse(sink._delta.isVisibleTo(sink.widget))
+        sink._add_tmarker_here("peak")
+        self.assertEqual(sink._tmarkers[2]["mode"], "peak")
+        sink.clear_trace_markers()
+        _app.processEvents()
+        self.assertEqual(sink._tmarkers, {})
+
+    def test_trace_marker_complex_trace_index(self):
+        sink = general_sink(itype="complex", size=10,
+                            trace_markers=[("x", 3, 1)])   # curve 1 = Im of input 0
+        x = (np.arange(10) + 1j * 10 * np.arange(10)).astype(np.complex64)
+        sink.work([x], [])
+        sink._refresh()
+        self.assertAlmostEqual(sink.trace_marker(1)[1], 30.0)
+
+    def test_trace_marker_before_data(self):
+        sink = general_sink(trace_markers=[("peak", 0, 0)])
+        self.assertIsNone(sink.trace_marker(1)[1])
+        self.assertIsNone(sink.trace_marker_delta())
+
 
 if __name__ == "__main__":
     gr_unittest.run(qa_general_sink)
