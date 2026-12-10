@@ -58,9 +58,31 @@ class qa_labeled_time_sink(gr_unittest.TestCase):
         self.assertEqual(sink.ylabel(), ("Voltage", "V"))
         sink.set_samp_rate(2.0)
         self.assertAlmostEqual(sink._t[1], 0.5)
+        self.assertEqual(sink.x_axis(), (0.0, 0.5))
         sink.set_y_axis(-5, 5)
         sink.set_update_time(0.05)
         _app.processEvents()
+
+    def test_general_x_axis(self):
+        # e.g. range bins: 0.5 m per bin starting at 10 m
+        sink = labeled_time_sink(size=100, x_start=10.0, x_step=0.5,
+                                 xlabel="Range", xunits="m")
+        np.testing.assert_allclose(sink._t, 10.0 + 0.5 * np.arange(100))
+        sink.set_x_axis(-50.0, 1.0)  # e.g. centered index
+        _app.processEvents()
+        self.assertEqual(sink.x_axis(), (-50.0, 1.0))
+        self.assertAlmostEqual(sink._t[-1], 49.0)
+        lo, hi = sink._plot.getViewBox().viewRange()[0]
+        self.assertAlmostEqual(lo, -50.0)
+        self.assertAlmostEqual(hi, 49.0)
+        sink.set_x_step(-1.0)  # reversed axis still gives a valid range
+        _app.processEvents()
+        lo, hi = sink._plot.getViewBox().viewRange()[0]
+        self.assertLess(lo, hi)
+
+    def test_samp_rate_kwarg_sets_step(self):
+        sink = labeled_time_sink(samp_rate=1e3)
+        self.assertEqual(sink.x_axis(), (0.0, 1e-3))
 
 
 if __name__ == "__main__":

@@ -20,10 +20,14 @@ parameters:
     label: Number of Points
     dtype: int
     default: '1024'
--   id: samp_rate
-    label: Sample Rate
+-   id: x_start
+    label: X Start
     dtype: real
-    default: samp_rate
+    default: '0'
+-   id: x_step
+    label: X Step
+    dtype: real
+    default: 1.0/samp_rate
 -   id: xlabel
     label: X Label
     dtype: string
@@ -83,7 +87,7 @@ inputs:
 asserts:
 - ${ nconnections > 0 }
 - ${ size > 1 }
-- ${ samp_rate > 0 }
+- ${ x_step != 0 }
 
 templates:
     imports: from gnuradio import ui_general_sink
@@ -91,14 +95,14 @@ templates:
     - set_xlabel(${xlabel}, ${xunits})
     - set_ylabel(${ylabel}, ${yunits})
     - set_y_axis(${ymin}, ${ymax})
-    - set_samp_rate(${samp_rate})
+    - set_x_axis(${x_start}, ${x_step})
     - set_update_time(${update_time})
     make: |-
         <%
             win = 'self._%s_win'%id
         %>\
         ui_general_sink.labeled_time_sink(
-            itype='${type}', size=${size}, samp_rate=${samp_rate}, name=${name},
+            itype='${type}', size=${size}, x_start=${x_start}, x_step=${x_step}, name=${name},
             xlabel=${xlabel}, xunits=${xunits}, ylabel=${ylabel}, yunits=${yunits},
             ymin=${ymin}, ymax=${ymax}, autoscale=${autoscale},
             update_time=${update_time}, grid=${grid}, nconnections=${nconnections})
@@ -106,7 +110,9 @@ templates:
         ${gui_hint() % win}
 
 documentation: |-
-    Streaming time-domain sink with editable axis labels.
+    Streaming sink with a general X axis and editable axis labels.
+    Point n is plotted at x = X Start + n * X Step
+    (time: X Step = 1.0/samp_rate; sample index: 1; range bins: meters per bin).
     Runtime: double-click an axis (or right-click > Edit X/Y label...).
     Enter "Label [units]" to set units; pyqtgraph auto-scales SI prefixes (s -> ms, us).
 

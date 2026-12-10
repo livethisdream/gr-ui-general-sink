@@ -5,8 +5,21 @@ Qt GUI sinks for GNU Radio 3.10+ with **editable axis labels**.
 ## Blocks
 
 ### QT GUI Labeled Time Sink
-A streaming (scrolling) time-domain sink, similar to the stock QT GUI Time Sink, where the
-X and Y axis labels and units can be changed:
+A streaming (scrolling) sink, similar to the stock QT GUI Time Sink, with a **general X axis**
+and editable X/Y labels and units.
+
+**X axis:** point *n* is plotted at `x = X Start + n * X Step`, so the X axis can be anything:
+
+| Plot | X Start | X Step | X Label / Units |
+|---|---|---|---|
+| Time (default) | `0` | `1.0/samp_rate` | Time / s |
+| Sample index | `0` | `1` | Sample / (none) |
+| Range bins | `r_min` | meters per bin | Range / m |
+| Angle sweep | `-90` | degrees per point | Angle / deg |
+
+X Start and X Step are live callbacks, so a QT GUI Range can rescale the axis while it runs.
+
+**Labels:**
 
 - **In GRC:** X Label / X Units / Y Label / Y Units parameters. Units get automatic SI
   prefixes (`s` → `ms`, `µs`).
@@ -57,7 +70,7 @@ boxes that rename the Y axis live.
 from gnuradio import ui_general_sink
 
 sink = ui_general_sink.labeled_time_sink(
-    itype="float", size=1024, samp_rate=32e3, name="My Plot",
+    itype="float", size=1024, x_start=0.0, x_step=1/32e3, name="My Plot",
     xlabel="Time", xunits="s", ylabel="Amplitude", yunits="V",
     ymin=-1, ymax=1, autoscale=False, update_time=0.1, grid=True, nconnections=1)
 
@@ -65,7 +78,10 @@ sink.widget              # QWidget to place in your layout
 sink.set_xlabel("Range", "m")
 sink.set_ylabel("Power", "dBm")
 sink.set_y_axis(-100, 0)
-sink.set_samp_rate(1e6)
+sink.set_x_axis(10.0, 0.5)   # x = 10 + 0.5 n
+sink.set_x_start(0.0)
+sink.set_x_step(1.0)
+sink.set_samp_rate(1e6)      # shortcut for set_x_step(1/1e6)
 sink.set_update_time(0.05)
 ```
 

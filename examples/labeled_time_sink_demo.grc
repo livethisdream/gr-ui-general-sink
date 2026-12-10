@@ -132,10 +132,11 @@ blocks:
     gui_hint: (1,0,1,2)
     name: '"Labeled Time Sink"'
     nconnections: '1'
-    samp_rate: samp_rate
     size: '1024'
     type: complex
     update_time: '0.10'
+    x_start: '0'
+    x_step: 1.0/samp_rate
     xlabel: Time
     xunits: s
     ylabel: ylabel

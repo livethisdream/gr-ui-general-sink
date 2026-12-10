@@ -2,8 +2,8 @@
 """
 QT GUI Labeled Time Sink
 
-A streaming (scrolling) time-domain sink, similar to QT GUI Time Sink, with
-editable X/Y axis labels and units:
+A streaming (scrolling) sink, similar to QT GUI Time Sink, with a general X
+axis (point n at x = x_start + n*x_step) and editable X/Y labels and units:
   * set in GRC properties (and live via callbacks, e.g. from a QT GUI Entry)
   * edited at runtime: double-click an axis, or right-click > "Edit X/Y label..."
     Type "Voltage [mV]" to set both the label and units.
@@ -42,13 +42,18 @@ class _Bridge(QtCore.QObject):
     label = QtCore.pyqtSignal(str, str, str)       # axis, text, units
     yrange = QtCore.pyqtSignal(float, float)
     period = QtCore.pyqtSignal(float)
+    xrange = QtCore.pyqtSignal(float, float)
 
 
 class labeled_time_sink(gr.sync_block):
-    def __init__(self, itype="float", size=1024, samp_rate=1.0, name="",
+    def __init__(self, itype="float", size=1024, x_start=0.0, x_step=1.0,
+                 name="",
                  xlabel="Time", xunits="s", ylabel="Amplitude", yunits="",
                  ymin=-1.0, ymax=1.0, autoscale=False, update_time=0.10,
-                 grid=True, nconnections=1):
+                 grid=True, nconnections=1, samp_rate=None):
+        # samp_rate is a convenience for time plots: x_step = 1/samp_rate
+        if samp_rate:
+            x_step = 1.0 / float(samp_rate)
         self._complex = (itype == "complex")
         dtype = np.complex64 if self._complex else np.float32
         nconnections = max(1, int(nconnections))
@@ -59,7 +64,8 @@ class labeled_time_sink(gr.sync_block):
         self._lock = threading.Lock()
         self._size = int(size)
         self._buf = np.zeros((nconnections, self._size), dtype=dtype)
-        self._t = np.arange(self._size) / float(samp_rate)
+        self._x_start, self._x_step = float(x_start), float(x_step)
+        self._t = self._make_x()
         self._fresh = False
         self._labels = {"x": [xlabel, xunits], "y": [ylabel, yunits]}
 
@@ -97,6 +103,7 @@ class labeled_time_sink(gr.sync_block):
         self._bridge.label.connect(self._apply_label)
         self._bridge.yrange.connect(self._apply_yrange)
         self._bridge.period.connect(self._apply_period)
+        self._bridge.xrange.connect(self._apply_xrange)
 
         self._apply_label("x", xlabel, xunits)
         self._apply_label("y", ylabel, yunits)
@@ -104,7 +111,7 @@ class labeled_time_sink(gr.sync_block):
             self._plot.enableAutoRange(axis="y")
         else:
             self._apply_yrange(ymin, ymax)
-        self._plot.setXRange(0, self._t[-1], padding=0)
+        self._apply_xrange(self._t[0], self._t[-1])
 
         self._timer = QtCore.QTimer(self.widget)
         self._timer.timeout.connect(self._refresh)
@@ -166,6 +173,12 @@ class labeled_time_sink(gr.sync_block):
     def _apply_yrange(self, ymin, ymax):
         self._plot.setYRange(ymin, ymax, padding=0)
 
+    def _apply_xrange(self, a, b):
+        self._plot.setXRange(min(a, b), max(a, b), padding=0)
+
+    def _make_x(self):
+        return self._x_start + np.arange(self._size) * self._x_step
+
     def _apply_period(self, sec):
         self._timer.start(max(10, int(sec * 1000)))
 
@@ -189,6 +202,24 @@ class labeled_time_sink(gr.sync_block):
     def set_update_time(self, sec):
         self._bridge.period.emit(float(sec))
 
-    def set_samp_rate(self, samp_rate):
+    def set_x_axis(self, x_start, x_step):
+        """Point n is plotted at x = x_start + n * x_step."""
         with self._lock:
-            self._t = np.arange(self._size) / float(samp_rate)
+            self._x_start, self._x_step = float(x_start), float(x_step)
+            self._t = self._make_x()
+            t0, t1 = self._t[0], self._t[-1]
+            self._fresh = True
+        self._bridge.xrange.emit(t0, t1)
+
+    def set_x_start(self, x_start):
+        self.set_x_axis(x_start, self._x_step)
+
+    def set_x_step(self, x_step):
+        self.set_x_axis(self._x_start, x_step)
+
+    def x_axis(self):
+        return (self._x_start, self._x_step)
+
+    def set_samp_rate(self, samp_rate):
+        """Convenience for time plots: x_step = 1/samp_rate."""
+        self.set_x_step(1.0 / float(samp_rate))
