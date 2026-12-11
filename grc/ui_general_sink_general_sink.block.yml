@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 
 id: ui_general_sink_general_sink
-label: QT GUI General Sink
+label: General Sink
 category: '[Core]/UI'
 flags: [ python ]
 
@@ -233,6 +233,27 @@ parameters:
     default: 'True'
     options: ['True', 'False']
     option_labels: ['Show', 'Hide']
+-   id: display
+    label: Display
+    category: Display
+    dtype: enum
+    default: qt
+    options: [qt, web, both]
+    option_labels: ['Qt window', 'Web browser', 'Both']
+-   id: web_port
+    label: Web Port
+    category: Display
+    dtype: int
+    default: '8090'
+    hide: ${ ('all' if display == 'qt' else 'none') }
+-   id: web_host
+    label: Web Listen On
+    category: Display
+    dtype: enum
+    default: 127.0.0.1
+    options: [127.0.0.1, 0.0.0.0]
+    option_labels: ['This computer only', 'All network interfaces']
+    hide: ${ ('all' if display == 'qt' else 'none') }
 -   id: gui_hint
     label: GUI Hint
     dtype: gui_hint
@@ -251,6 +272,7 @@ asserts:
 - ${ avg_count >= 1 }
 - ${ 0 <= trig_pre <= 1 }
 - ${ 0 <= trig_channel < nconnections }
+- ${ 0 < web_port < 65536 }
 
 templates:
     imports: from gnuradio import ui_general_sink
@@ -281,9 +303,12 @@ templates:
             trigger_mode='${trig_mode}', trigger_slope='${trig_slope}', trigger_level=${trig_level},
             trigger_channel=${trig_channel}, trigger_pre=${trig_pre}, run_controls=${run_controls},
             panel=${panel != 'off'}, panel_collapsed=${panel == 'collapsed'}, theme='${theme}',
+            display='${display}', web_port=${web_port}, web_host='${web_host}',
             trace_markers=[('${t1_mode}', ${t1_x}, ${t1_trace}), ('${t2_mode}', ${t2_x}, ${t2_trace})])
+        % if display != 'web':
         ${win} = self.${id}.widget
         ${gui_hint() % win}
+        % endif
 
 documentation: |-
     Analyzer-style sink with a general X axis, editable labels and markers.
@@ -299,6 +324,12 @@ documentation: |-
     Side Panel (right, resizable, collapsible with the arrow strip): Run /
     Single / Stop, a checkbox per marker to show/hide it, marker readouts and
     the T2 - T1 delta. "Values on plot" also draws readouts on the plot.
+    Display: Qt window, Web browser, or Both. The web display is served at
+    http://<host>:<Web Port>/ while the flowgraph runs (the URL is printed at
+    start); all web sinks in a flowgraph share the port. "This computer only"
+    is the safe default; for another machine use an SSH tunnel, or listen on
+    all interfaces on a trusted network. Web needs python3-aiohttp. With Web
+    only, no Qt window is needed (GRC's No GUI option works).
     Theme: Auto matches the window (white like the stock Qt sinks, dark under
     a dark Qt theme such as GNU Radio's dark.qss); Light or Dark force it.
     Point n is plotted at x = X Start + n * X Step

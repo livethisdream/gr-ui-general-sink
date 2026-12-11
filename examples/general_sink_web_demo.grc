@@ -1,0 +1,277 @@
+options:
+  parameters:
+    author: ''
+    catch_exceptions: 'True'
+    category: '[GRC Hier Blocks]'
+    description: 'Headless spectrum analyzer: General Sink with Display = Web. Open
+      http://127.0.0.1:8090/'
+    generate_options: no_gui
+    id: general_sink_web_demo
+    output_language: python
+    placement: (0,0)
+    run: 'True'
+    run_options: run
+    sizing_mode: fixed
+    title: General Sink Web Demo
+    window_size: (1000,1000)
+  states:
+    bus_sink: false
+    bus_source: false
+    bus_structure: null
+    coordinate:
+    - 8
+    - 8
+    rotation: 0
+    state: enabled
+blocks:
+- name: samp_rate
+  id: variable
+  parameters:
+    value: 1e6
+  states:
+    bus_sink: false
+    bus_source: false
+    bus_structure: null
+    coordinate:
+    - 184
+    - 12
+    rotation: 0
+    state: enabled
+- name: fft_len
+  id: variable
+  parameters:
+    value: '1024'
+  states:
+    bus_sink: false
+    bus_source: false
+    bus_structure: null
+    coordinate:
+    - 280
+    - 12
+    rotation: 0
+    state: enabled
+- name: tone
+  id: variable
+  parameters:
+    comment: ''
+    value: -200e3
+  states:
+    bus_sink: false
+    bus_source: false
+    bus_structure: null
+    coordinate:
+    - 376
+    - 12
+    rotation: 0
+    state: enabled
+- name: analog_sig_source_x_0
+  id: analog_sig_source_x
+  parameters:
+    amp: '1'
+    freq: tone
+    offset: '0'
+    phase: '0'
+    samp_rate: samp_rate
+    type: complex
+    waveform: analog.GR_COS_WAVE
+  states:
+    bus_sink: false
+    bus_source: false
+    bus_structure: null
+    coordinate:
+    - 16
+    - 140
+    rotation: 0
+    state: enabled
+- name: analog_noise_source_x_0
+  id: analog_noise_source_x
+  parameters:
+    amp: '0.05'
+    noise_type: analog.GR_GAUSSIAN
+    seed: '0'
+    type: complex
+  states:
+    bus_sink: false
+    bus_source: false
+    bus_structure: null
+    coordinate:
+    - 16
+    - 260
+    rotation: 0
+    state: enabled
+- name: blocks_add_xx_0
+  id: blocks_add_xx
+  parameters:
+    num_inputs: '2'
+    type: complex
+    vlen: '1'
+  states:
+    bus_sink: false
+    bus_source: false
+    bus_structure: null
+    coordinate:
+    - 240
+    - 200
+    rotation: 0
+    state: enabled
+- name: blocks_throttle2_0
+  id: blocks_throttle2
+  parameters:
+    samples_per_second: samp_rate
+    type: complex
+    vlen: '1'
+    limit: auto
+    maximum: '0.1'
+    ignoretag: 'True'
+  states:
+    bus_sink: false
+    bus_source: false
+    bus_structure: null
+    coordinate:
+    - 360
+    - 200
+    rotation: 0
+    state: enabled
+- name: blocks_stream_to_vector_0
+  id: blocks_stream_to_vector
+  parameters:
+    num_items: fft_len
+    type: complex
+    vlen: '1'
+  states:
+    bus_sink: false
+    bus_source: false
+    bus_structure: null
+    coordinate:
+    - 520
+    - 200
+    rotation: 0
+    state: enabled
+- name: fft_vxx_0
+  id: fft_vxx
+  parameters:
+    fft_size: fft_len
+    forward: 'True'
+    nthreads: '1'
+    shift: 'True'
+    type: complex
+    window: window.blackmanharris(fft_len)
+  states:
+    bus_sink: false
+    bus_source: false
+    bus_structure: null
+    coordinate:
+    - 700
+    - 180
+    rotation: 0
+    state: enabled
+- name: blocks_complex_to_mag_squared_0
+  id: blocks_complex_to_mag_squared
+  parameters:
+    vlen: fft_len
+  states:
+    bus_sink: false
+    bus_source: false
+    bus_structure: null
+    coordinate:
+    - 880
+    - 200
+    rotation: 0
+    state: enabled
+- name: blocks_multiply_const_vxx_0
+  id: blocks_multiply_const_vxx
+  parameters:
+    const: '[1.0/fft_len**2]*fft_len'
+    type: float
+    vlen: fft_len
+  states:
+    bus_sink: false
+    bus_source: false
+    bus_structure: null
+    coordinate:
+    - 1060
+    - 200
+    rotation: 0
+    state: enabled
+- name: ui_general_sink_general_sink_0
+  id: ui_general_sink_general_sink
+  parameters:
+    mode: vector
+    type: float
+    size: fft_len
+    x_start: -samp_rate/2
+    x_step: samp_rate/fft_len
+    name: '"Spectrum"'
+    xlabel: Frequency
+    xunits: Hz
+    ylabel: Power
+    yunits: dB
+    ymin: '-100'
+    ymax: '10'
+    autoscale: 'False'
+    update_time: '0.10'
+    grid: 'True'
+    nconnections: '1'
+    m1_type: h
+    m1_value: '-60'
+    m1_text: '"Noise floor"'
+    m2_type: none
+    m2_value: '0'
+    m2_text: '""'
+    t1_mode: peak
+    t1_x: '0'
+    t1_trace: '0'
+    t2_mode: x
+    t2_x: '0'
+    t2_trace: '0'
+    transform: pow_db
+    trace_mode: average
+    avg_count: '20'
+    display: web
+    web_port: '8090'
+    web_host: 127.0.0.1
+  states:
+    bus_sink: false
+    bus_source: false
+    bus_structure: null
+    coordinate:
+    - 1240
+    - 160
+    rotation: 0
+    state: enabled
+connections:
+- - analog_sig_source_x_0
+  - '0'
+  - blocks_add_xx_0
+  - '0'
+- - analog_noise_source_x_0
+  - '0'
+  - blocks_add_xx_0
+  - '1'
+- - blocks_add_xx_0
+  - '0'
+  - blocks_throttle2_0
+  - '0'
+- - blocks_throttle2_0
+  - '0'
+  - blocks_stream_to_vector_0
+  - '0'
+- - blocks_stream_to_vector_0
+  - '0'
+  - fft_vxx_0
+  - '0'
+- - fft_vxx_0
+  - '0'
+  - blocks_complex_to_mag_squared_0
+  - '0'
+- - blocks_complex_to_mag_squared_0
+  - '0'
+  - blocks_multiply_const_vxx_0
+  - '0'
+- - blocks_multiply_const_vxx_0
+  - '0'
+  - ui_general_sink_general_sink_0
+  - '0'
+metadata:
+  file_format: 1
+  grc_version: 3.10.9.2

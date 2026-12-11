@@ -8,8 +8,25 @@ GR_PYTHON_INSTALL(
     plot_widget.py
     processing.py
     view_model.py
+    themes.py
+    web_protocol.py
+    web_server.py
     trigger.py
     DESTINATION ${GR_PYTHON_DIR}/gnuradio/ui_general_sink
+)
+
+# web front end: static page, styles and vendored uPlot (MIT)
+install(FILES
+    web/index.html
+    web/app.js
+    web/style.css
+    DESTINATION ${GR_PYTHON_DIR}/gnuradio/ui_general_sink/web
+)
+install(FILES
+    web/vendor/uPlot.iife.min.js
+    web/vendor/uPlot.min.css
+    web/vendor/uPlot-LICENSE.txt
+    DESTINATION ${GR_PYTHON_DIR}/gnuradio/ui_general_sink/web/vendor
 )
 
 # QA tests (run with `ctest` from the build dir; Qt runs headless)

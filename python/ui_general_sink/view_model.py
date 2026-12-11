@@ -28,6 +28,7 @@ Events (name, data):
 
 import math
 import threading
+import weakref
 
 import numpy as np
 
@@ -92,18 +93,27 @@ class ViewModel:
 
     # ------------------------------------------------------------ events
     def subscribe(self, fn):
-        """fn(event, data) is called after every change."""
+        """fn(event, data) is called after every change. A bound method is
+        held weakly, so the model never keeps a front end alive."""
+        ref = weakref.WeakMethod(fn) if hasattr(fn, "__self__") else (lambda f=fn: f)
         with self._lock:
-            self._listeners.append(fn)
+            self._listeners.append(ref)
 
     def unsubscribe(self, fn):
         with self._lock:
-            if fn in self._listeners:
-                self._listeners.remove(fn)
+            self._listeners = [r for r in self._listeners if r() not in (None, fn)]
 
     def _emit(self, event, data=None):
-        for fn in list(self._listeners):
+        dead = False
+        for ref in list(self._listeners):
+            fn = ref()
+            if fn is None:
+                dead = True
+                continue
             fn(event, data)
+        if dead:
+            with self._lock:
+                self._listeners = [r for r in self._listeners if r() is not None]
 
     # ------------------------------------------------------------ axes & labels
     def _make_x(self):

@@ -1,6 +1,6 @@
 # Web display for General Sink: plan and design
 
-Status: agreed (2026-12-11); M0 done on `feature/web-display`, next step M1
+Status: agreed (2026-12-11); M0 and M1 done on `feature/web-display`, next step M2
 
 ## 1. Goal
 
@@ -115,7 +115,7 @@ One WebSocket per tab at `ws://host:port/ws/<sink-id>`.
   ViewModel snapshot, curve names and colors, capabilities (read-only or not).
 - **`state`** (JSON): a ViewModel change, e.g.
   `{"type":"state","path":"markers.1","value":{"orient":"h","value":0.5,"text":"Thresh","visible":true}}`.
-- **`frame`** (binary), little-endian:
+- **`frame`** (binary), little-endian, 32-byte header:
 
   | Field | Type | Notes |
   |---|---|---|
@@ -125,8 +125,10 @@ One WebSocket per tab at `ws://host:port/ws/<sink-id>`.
   | ncurves | `u16` | |
   | npoints | `u32` | per curve, after decimation |
   | x_start, x_step | `f64` | of the transmitted points |
-  | readouts | `f32[k]` | cursor (x, y) pairs, so all viewers agree |
   | data | `f32[ncurves × npoints]` | curve-major |
+
+  After each frame, a small **`readouts`** JSON message carries the cursor readouts
+  (already formatted by the ViewModel, so every viewer shows identical text).
 
 Binary float32 keeps frames small and fast to decode (`Float32Array` view, no
 parsing).

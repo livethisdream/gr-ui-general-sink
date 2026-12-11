@@ -2,6 +2,28 @@
 
 ## Unreleased
 
+### Web display (milestone M1)
+- New *Display* option: Qt window, Web browser, or Both. The web view shows the plot,
+  markers, cursors, side panel readouts and Run / Single / Stop, from the same state as
+  the Qt window. Served while the flowgraph runs (default `http://127.0.0.1:8090/`, all web
+  sinks share the port); main page shows every sink, `/#<sink>` one; follows the
+  browser's light/dark setting; phone layout.
+- Web-only sinks need no Qt, so flowgraphs can run headless (GRC *No GUI*). New example
+  `general_sink_web_demo.grc`.
+- Frames go over a WebSocket as binary float32; long frames are reduced to per-pixel
+  min/max so spikes survive; a slow browser skips frames instead of falling behind.
+- Needs `python3-aiohttp` for the web display only.
+- In the GRC block list the block is now called **General Sink** (was "QT GUI General
+  Sink"), because GRC only allows blocks named "QT GUI ..." in Qt flowgraphs. Block id and
+  existing flowgraphs are unchanged.
+
+### Fixed
+- The Stop button's method was named `stop()`, which is also the hook GNU Radio calls when
+  a flowgraph shuts down, so ending a flowgraph froze the display. The Stop button is now
+  `stop_display()`; `start()`/`stop()` are proper lifecycle hooks (they publish and
+  withdraw the web display). `set_run_state("stop")` is unchanged.
+- The ViewModel holds its listeners weakly, so a closed view is never kept alive.
+
 ### Internal (web display, milestone M0)
 - New `ViewModel` (`view_model.py`): all display state (X axis, labels, markers,
   cursors and their readouts, status, latest frame) in pure Python with change events.

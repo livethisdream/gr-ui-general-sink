@@ -23,6 +23,7 @@ import pyqtgraph as pg
 from PyQt5 import QtCore, QtGui, QtWidgets
 
 from .view_model import ViewModel, si_ok as _si_ok
+from .themes import THEMES, THEME as _THEME
 
 _UNITS_RE = re.compile(r"^(.*?)\s*\[(.*)\]\s*$")
 
@@ -45,36 +46,6 @@ class _EditableAxis(pg.AxisItem):
 class _Bridge(QtCore.QObject):
     """Runs callables in the Qt GUI thread (directly if already there)."""
     call = QtCore.pyqtSignal(object)
-
-THEMES = ("auto", "light", "dark")
-
-# Curve colors follow the stock GNU Radio Qt sinks (blue, red, green, black,
-# cyan, magenta, yellow, dark red, dark green, dark blue); the dark theme uses
-# brighter versions so they read on black.
-_THEME = {
-    "light": {
-        "bg": (255, 255, 255), "fg": (0, 0, 0), "axis": (40, 40, 40),
-        "curves": [(0, 0, 255), (255, 0, 0), (0, 128, 0), (0, 0, 0),
-                   (0, 160, 160), (190, 0, 190), (200, 170, 0), (128, 0, 0),
-                   (0, 100, 0), (0, 0, 128)],
-        "markers": [(205, 125, 0), (190, 0, 190), (0, 140, 120), (90, 90, 90)],
-        "trigger": (110, 160, 0),
-        "traces": [(0, 0, 0), (120, 0, 180), (0, 120, 190), (0, 120, 60)],
-        "label_fill": (255, 255, 255, 210), "dot_edge": (255, 255, 255),
-        "status": {"stop": "#c02020", "ok": "#1a8a3a", "wait": "#a87000"},
-    },
-    "dark": {
-        "bg": (0, 0, 0), "fg": (220, 220, 220), "axis": (160, 160, 160),
-        "curves": [(90, 150, 255), (255, 70, 70), (80, 220, 80), (240, 240, 240),
-                   (0, 220, 220), (255, 90, 255), (255, 230, 60), (200, 80, 80),
-                   (80, 170, 80), (120, 120, 255)],
-        "markers": [(255, 200, 0), (255, 80, 255), (80, 255, 120), (255, 255, 255)],
-        "trigger": (180, 255, 0),
-        "traces": [(255, 255, 255), (255, 150, 40), (120, 200, 255), (200, 255, 80)],
-        "label_fill": (0, 0, 0, 160), "dot_edge": (0, 0, 0),
-        "status": {"stop": "#e05050", "ok": "#50d070", "wait": "#e0c040"},
-    },
-}
 
 # Side panel: palette-based, so it matches whatever Qt theme the flowgraph
 # uses (plain, GNU Radio's dark.qss, a desktop dark mode...).

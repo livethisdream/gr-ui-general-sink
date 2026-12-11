@@ -6,7 +6,7 @@ analyzer features (markers, cursors, deltas) on any kind of plot.
 
 ## Blocks
 
-### QT GUI General Sink
+### General Sink
 
 **Input modes:**
 
@@ -48,6 +48,22 @@ Float or complex input (complex plots Re and Im), multiple inputs.
   own Qt theme.
 - GRC *Side Panel* option: Open, Collapsed, or Off (bare plot with readouts on the plot,
   handy for several small sinks in one window).
+
+**Web display** (block's *Display* tab):
+
+- **Display:** *Qt window* (default), *Web browser*, or *Both*. The web view has the same
+  plot, markers, cursors, side panel and Run / Single / Stop, drawn from the same state as
+  the Qt window, so the two always agree.
+- While the flowgraph runs it is served at `http://127.0.0.1:8090/` (the URL is printed
+  at start). The main page shows every web sink in the flowgraph; `/#<sink>` shows one.
+  Light/dark follows the browser. Phones get the panel below the plot.
+- **Web Listen On:** *This computer only* (default). To view from another machine, use an
+  SSH tunnel (`ssh -L 8090:localhost:8090 host`), or choose *All network interfaces* on a
+  trusted network. There is no login yet.
+- With Display = *Web browser* no Qt window is needed: set the flowgraph's *Generate
+  Options* to *No GUI* to run it headless (e.g. on a Pi).
+- Needs `python3-aiohttp`, only when the web display is used.
+- Coming next: editing markers and cursors from the browser (they are shown read-only).
 
 **Trigger and run control** (block's *Trigger* tab):
 
@@ -118,6 +134,7 @@ check out its tag first: `git checkout v0.3.0`.
 
 ```bash
 sudo apt install python3-pyqtgraph
+sudo apt install python3-aiohttp      # only for the web display
 git clone https://github.com/livethisdream/gr-ui-general-sink.git
 cd gr-ui-general-sink
 mkdir build && cd build
@@ -147,6 +164,8 @@ ctest --output-on-failure
   marker and a peak cursor that follows a tone slider.
 - `examples/general_sink_trigger_demo.grc`: a noisy 1 kHz sine with a Normal rising
   trigger, a trigger-level slider, a t = 0 marker and Run/Single/Stop.
+- `examples/general_sink_web_demo.grc`: the spectrum analyzer as a headless (No GUI)
+  flowgraph with Display = Web; open `http://127.0.0.1:8090/`.
 - `examples/general_sink_demo.grc`: a complex tone into the sink, with QT GUI Entry
 boxes that rename the Y axis live, a threshold marker driven by a slider, a
 vertical event marker, and two trace markers (one at X, one on the peak).
@@ -192,6 +211,7 @@ sink.reset_trace()
 
 sink.set_trigger(mode="normal", slope="rising", level=0.5, channel=0, pre=0.25)
 sink.single()        # capture one triggered frame, then stop
+sink.stop_display()  # the Stop button (stop() is GNU Radio's shutdown hook)
 sink.run_state()     # 'run' | 'single' | 'stop'
 sink.run()
 
@@ -214,6 +234,9 @@ All setters are thread-safe (they're queued onto the Qt GUI thread).
 - `view_model.py`: **ViewModel**, all display state (X axis, labels, markers, cursors,
   readouts, status, latest frame) with change events. Pure Python; every front end draws
   from it, so they stay in sync.
+- `web_server.py`, `web_protocol.py`, `web/`: the web front end (aiohttp server,
+  WebSocket protocol with binary frames, and the browser page using vendored uPlot, MIT).
+- `themes.py`: color themes shared by the Qt and web front ends.
 - `processing.py`: **TraceProcessor**, the Y transform and trace modes. Pure numpy, no Qt
   or GNU Radio.
 - `general_sink.py`: the GNU Radio block. It reads stream or vector input, runs it through

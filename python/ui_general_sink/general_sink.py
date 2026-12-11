@@ -42,6 +42,7 @@ from .trigger import (StreamTrigger, vector_trigger_mask, TRIGGER_MODES,
                       SLOPES)
 
 MODES = ("stream", "vector")
+DISPLAYS = ("qt", "web", "both")
 RUN_STATES = ("run", "single", "stop")
 AUTO_TIMEOUT = 0.5      # seconds without a trigger before 'auto' updates anyway
 TRIGGER_MARKER = 0      # marker number used for the trigger level line
@@ -61,9 +62,12 @@ class general_sink(gr.sync_block):
                  trigger_mode="free", trigger_slope="rising",
                  trigger_level=0.0, trigger_channel=0, trigger_pre=0.25,
                  run_controls=True, panel=True, panel_collapsed=False,
-                 theme="auto"):
+                 theme="auto", display="qt", web_port=8090,
+                 web_host="127.0.0.1"):
         if mode not in MODES:
             raise ValueError(f"mode must be one of {MODES}, not {mode!r}")
+        if display not in DISPLAYS:
+            raise ValueError(f"display must be one of {DISPLAYS}, not {display!r}")
         if trigger_mode not in TRIGGER_MODES:
             raise ValueError(f"trigger_mode must be one of {TRIGGER_MODES}")
         if trigger_slope not in SLOPES:
@@ -103,23 +107,37 @@ class general_sink(gr.sync_block):
             update_time=update_time, markers=markers,
             trace_markers=trace_markers)
 
-        # ---- Qt front end (built in the GUI thread: top_block __init__) ----
-        from .plot_widget import GeneralPlot      # Qt is only loaded here
-        self.view = GeneralPlot(
-            model=self.model, grid=grid, source=self._pull, panel=panel,
-            panel_collapsed=panel_collapsed, theme=theme)
-        self.widget = self.view   # what GRC places in the layout
+        # ---- web front end: published when the flowgraph starts ----
+        self._display = display
+        self._web = (web_host, int(web_port)) if display in ("web", "both") else None
+        self._web_server = None
+        self._web_id = None
+        self._web_commands = ({"run": self.run, "single": self.single,
+                               "stop": self.stop_display} if run_controls else {})
+        self._theme = theme
+        self._ticker = None
+        self._ticker_stop = threading.Event()
 
-        self._select_trace = self.view.add_menu_choice(
-            "Trace mode", _TRACE_LABELS, trace_mode, self.set_trace_mode)
-        self.view.add_menu_action("Reset trace", self.reset_trace)
-        self._select_trig = self.view.add_menu_choice(
-            "Trigger", _TRIG_LABELS, trigger_mode, self.set_trigger_mode)
-        if run_controls:
-            self.view.add_button("Run", self.run, "Continuous update")
-            self.view.add_button("Single", self.single,
-                                 "Capture one frame (next trigger), then stop")
-            self.view.add_button("Stop", self.stop, "Freeze the display")
+        # ---- Qt front end (built in the GUI thread: top_block __init__) ----
+        self.view = None
+        self.widget = None
+        self._select_trace = self._select_trig = lambda _v: None
+        if display in ("qt", "both"):
+            from .plot_widget import GeneralPlot      # Qt is only loaded here
+            self.view = GeneralPlot(
+                model=self.model, grid=grid, source=self._pull, panel=panel,
+                panel_collapsed=panel_collapsed, theme=theme)
+            self.widget = self.view   # what GRC places in the layout
+            self._select_trace = self.view.add_menu_choice(
+                "Trace mode", _TRACE_LABELS, trace_mode, self.set_trace_mode)
+            self.view.add_menu_action("Reset trace", self.reset_trace)
+            self._select_trig = self.view.add_menu_choice(
+                "Trigger", _TRIG_LABELS, trigger_mode, self.set_trigger_mode)
+            if run_controls:
+                self.view.add_button("Run", self.run, "Continuous update")
+                self.view.add_button("Single", self.single,
+                                     "Capture one frame (next trigger), then stop")
+                self.view.add_button("Stop", self.stop_display, "Freeze the display")
         self._trig_line = None
         self._sync_trigger_marker()
         self._update_status()
@@ -224,6 +242,51 @@ class general_sink(gr.sync_block):
             text = f"TRIG'D ({self._triggers})" if self._triggers else "ARMED"
         self.model.set_status(text)
 
+    # ------------------------------------------------------------ lifecycle
+    def start(self):
+        """GNU Radio calls this when the flowgraph starts: publish the web
+        display and, without a Qt window, start the display clock."""
+        if self._web is not None and self._web_server is None:
+            from .web_server import WebServer         # aiohttp only loaded here
+            self._web_server = WebServer.get(*self._web)
+            self._web_id = self._web_server.register(
+                self.model, self.model.name, self._web_commands, self._theme)
+            print(f"General Sink {self.model.name or self._web_id!r}: "
+                  f"{self._web_server.url(self._web_id)}", flush=True)
+        if self.view is None and self._ticker is None:
+            self._ticker_stop.clear()
+            self._ticker = threading.Thread(target=self._tick_loop,
+                                            name="general-sink-tick", daemon=True)
+            self._ticker.start()
+        return True
+
+    def stop(self):
+        """GNU Radio calls this when the flowgraph stops."""
+        if self._ticker is not None:
+            self._ticker_stop.set()
+            self._ticker.join(2)
+            self._ticker = None
+        if self._web_server is not None:
+            self._web_server.unregister(self._web_id)
+            self._web_server, self._web_id = None, None
+        return True
+
+    def _tick_loop(self):
+        """Display clock for web-only sinks (the Qt timer does this otherwise)."""
+        while not self._ticker_stop.wait(self.model.update_time()):
+            frame = self._pull()
+            if frame is not None:
+                self.model.set_frame(frame)
+
+    def web_url(self):
+        """URL of this sink's web display while the flowgraph runs, else None."""
+        if self._web_server is None:
+            return None
+        return self._web_server.url(self._web_id)
+
+    def display(self):
+        return self._display
+
     # ------------------------------------------------------------ run control
     def run(self):
         """Continuous update."""
@@ -244,8 +307,10 @@ class general_sink(gr.sync_block):
             self._raw_new = False
         self._update_status()
 
-    def stop(self):
-        """Freeze the display; input is dropped until run() or single()."""
+    def stop_display(self):
+        """Freeze the display; input is dropped until run() or single().
+        (The Stop button. Not to be confused with stop(), which GNU Radio
+        calls when the flowgraph shuts down.)"""
         with self._lock:
             self._run = "stop"
         self._update_status()
@@ -255,7 +320,7 @@ class general_sink(gr.sync_block):
 
     def set_run_state(self, state):
         """'run' | 'single' | 'stop' (for GRC callbacks)."""
-        {"run": self.run, "single": self.single, "stop": self.stop}[str(state)]()
+        {"run": self.run, "single": self.single, "stop": self.stop_display}[str(state)]()
 
     # ------------------------------------------------------------ trigger
     def set_trigger(self, mode=None, slope=None, level=None, channel=None, pre=None):
@@ -268,7 +333,7 @@ class general_sink(gr.sync_block):
             self._trig.configure(level, slope, pre, channel)
             self._triggers = 0
             self._last_trig = None
-        if mode is not None:
+        if mode is not None and self.view is not None:
             self.view.call_in_gui(lambda m=mode: self._select_trig(m))
         self._sync_trigger_marker()
         self._update_status()
@@ -306,6 +371,9 @@ class general_sink(gr.sync_block):
         arrow = "↑" if self._trig.slope == "rising" else "↓"
         self.model.set_marker(TRIGGER_MARKER, "h", self._trig.level, "Trig " + arrow)
 
+        if self.view is None:
+            return
+
         def hook():                       # dragging the line moves the level
             line = self.view.marker_line(TRIGGER_MARKER)
             if line is not None and line is not self._trig_line:
@@ -320,7 +388,8 @@ class general_sink(gr.sync_block):
         with self._lock:
             self._proc.set_trace_mode(trace_mode)
             self._raw_new = True
-        self.view.call_in_gui(lambda m=str(trace_mode): self._select_trace(m))
+        if self.view is not None:
+            self.view.call_in_gui(lambda m=str(trace_mode): self._select_trace(m))
 
     def trace_mode(self):
         return self._proc.trace_mode()
@@ -364,7 +433,10 @@ _VIEW_API = ("set_panel_collapsed", "panel_collapsed", "set_values_on_plot", "th
 
 def _forward(target, name, doc_from):
     def method(self, *args, **kwargs):
-        return getattr(getattr(self, target), name)(*args, **kwargs)
+        obj = getattr(self, target)
+        if obj is None:                    # no Qt window (Display = Web)
+            return None
+        return getattr(obj, name)(*args, **kwargs)
     method.__name__ = name
     method.__doc__ = getattr(doc_from, name, None).__doc__ if doc_from else None
     return method

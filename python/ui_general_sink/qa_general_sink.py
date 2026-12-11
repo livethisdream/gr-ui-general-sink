@@ -22,6 +22,24 @@ except ImportError:  # running from the source tree
 
 _app = QtWidgets.QApplication.instance() or QtWidgets.QApplication(sys.argv)
 
+# Qt widgets must not be destroyed by Python's cycle collector in the middle
+# of Qt event handling (that can crash inside pyqtgraph). Collect only between
+# tests, at a safe point, and let Qt finish any deferred deletes.
+import gc
+import unittest
+gc.disable()
+_orig_cleanups = unittest.TestCase.doCleanups
+
+
+def _cleanups_then_collect(self):
+    result = _orig_cleanups(self)
+    gc.collect()
+    _app.processEvents()
+    return result
+
+
+unittest.TestCase.doCleanups = _cleanups_then_collect
+
 
 class qa_general_sink(gr_unittest.TestCase):
 
@@ -438,6 +456,185 @@ class qa_shared_model(gr_unittest.TestCase):
         _app.processEvents()                                  # view catches up
         self.assertIsNotNone(sink.view.marker_line(2))
         self.assertIn("Voltage", sink.view._plot.getAxis("left").labelString())
+
+
+def _web_modules():
+    """web_protocol / web_server modules, or None if aiohttp is missing."""
+    pkg = sys.modules[ViewModel.__module__].__name__.rsplit(".", 1)[0]
+    try:
+        import importlib
+        return (importlib.import_module(pkg + ".web_protocol"),
+                importlib.import_module(pkg + ".web_server"))
+    except ImportError:
+        return None
+
+
+class qa_web_protocol(gr_unittest.TestCase):
+
+    def test_frame_roundtrip(self):
+        wp, _ = _web_modules()
+        ys = [np.arange(10, dtype=np.float32), -np.arange(10, dtype=np.float32)]
+        f = wp.decode_frame(wp.encode_frame(7, ys, -1.0, 0.5))
+        self.assertEqual((f["seq"], f["decimated"], f["x_start"], f["x_step"]), (7, False, -1.0, 0.5))
+        np.testing.assert_allclose(f["curves"][1], ys[1])
+
+    def test_decimation_keeps_peaks(self):
+        wp, _ = _web_modules()
+        y = np.zeros(4096, np.float32)
+        y[1234] = 5.0                              # a one-sample spike
+        f = wp.decode_frame(wp.encode_frame(1, [y], 0.0, 1.0, width=500))
+        self.assertTrue(f["decimated"])
+        self.assertEqual(len(f["curves"][0]), 1000)    # 500 (min, max) pairs
+        self.assertEqual(f["curves"][0].max(), 5.0)
+        self.assertAlmostEqual(f["x_step"], 9.0)       # ceil(4096 / 500) samples per pair
+        g = wp.decode_frame(wp.encode_frame(1, [y], 0.0, 1.0, width=3000))
+        self.assertFalse(g["decimated"])               # not worth it below 2x width
+
+    def test_snapshot_and_events(self):
+        wp, _ = _web_modules()
+        m = ViewModel(size=8, yunits="V", markers=[("h", 0.5, "Thr")],
+                      trace_markers=[("peak", 0, 0)])
+        m.set_frame([np.arange(8.0)])
+        hello = wp.snapshot(m, "s1")
+        self.assertEqual(hello["markers"][0]["readout"], "Y = 500 mV")
+        self.assertEqual(hello["tmarkers"][0]["xy"], [7.0, 7.0])
+        self.assertIn("light", hello["themes"])
+        ev = wp.event_json(m, "status", "RUN")
+        self.assertEqual(ev, {"type": "status", "status": "RUN"})
+        self.assertIsNone(wp.event_json(m, "frame", 1))
+
+
+class qa_web_server(gr_unittest.TestCase):
+
+    def setUp(self):
+        mods = _web_modules()
+        if mods is None:
+            self.skipTest("aiohttp not installed")
+        self.wp, self.ws = mods
+        self.srv = self.ws.WebServer("127.0.0.1", 0)
+        self.srv.start()
+
+    def tearDown(self):
+        self.srv.stop()
+
+    def run_client(self, sink_id, script):
+        import asyncio
+        import aiohttp
+
+        async def main():
+            async with aiohttp.ClientSession() as http:
+                async with http.ws_connect(f"http://127.0.0.1:{self.srv.port}/ws/{sink_id}") as ws:
+                    return await script(ws)
+        return asyncio.run(asyncio.wait_for(main(), 10))
+
+    @staticmethod
+    async def next_json(ws, typ):
+        import json
+        while True:
+            msg = await ws.receive()
+            if msg.type.name == "TEXT":
+                d = json.loads(msg.data)
+                if d["type"] == typ:
+                    return d
+
+    @staticmethod
+    async def next_frame(ws):
+        while True:
+            msg = await ws.receive()
+            if msg.type.name == "BINARY":
+                return msg.data
+
+    def test_hello_frames_commands_and_state(self):
+        import asyncio
+        m = ViewModel(size=64, x_step=1.0, yunits="V", name="Scope")
+        calls = []
+        sid = self.srv.register(m, "Scope", {"stop": lambda: (calls.append("stop"),
+                                                               m.set_status("STOPPED"))})
+        self.assertEqual(sid, "scope")
+        self.assertEqual(self.srv.register(ViewModel(), "Scope"), "scope-2")   # unique ids
+
+        async def script(ws):
+            hello = await self.next_json(ws, "hello")
+            self.assertEqual((hello["id"], hello["name"], hello["controls"]), ("scope", "Scope", True))
+            m.set_frame([np.arange(64.0)])
+            f = self.wp.decode_frame(await self.next_frame(ws))
+            np.testing.assert_allclose(f["curves"][0], np.arange(64.0))
+            await ws.send_str('{"cmd": "stop"}')
+            self.assertEqual((await self.next_json(ws, "status"))["status"], "STOPPED")
+            await asyncio.get_event_loop().run_in_executor(
+                None, lambda: m.set_marker(1, "h", 0.25, "Thr"))
+            mk = await self.next_json(ws, "marker")
+            self.assertEqual(mk["marker"]["readout"], "Y = 250 mV")
+            await ws.send_str('{"cmd": "view", "width": 10}')     # decimate to 10 px
+            m.set_frame([np.arange(64.0)])
+            g = self.wp.decode_frame(await self.next_frame(ws))
+            while not g["decimated"]:
+                g = self.wp.decode_frame(await self.next_frame(ws))
+            self.assertEqual(len(g["curves"][0]), 20)
+            await ws.send_str('{"cmd": "run"}')                    # not offered: ignored
+            return True
+        self.assertTrue(self.run_client(sid, script))
+        self.assertEqual(calls, ["stop"])
+
+    def test_http_endpoints(self):
+        import urllib.request, urllib.error, json
+        self.srv.register(ViewModel(name="A"), "A")
+        base = f"http://127.0.0.1:{self.srv.port}"
+        sinks = json.load(urllib.request.urlopen(base + "/api/sinks"))
+        self.assertEqual(sinks, [{"id": "a", "name": "A"}])
+        page = urllib.request.urlopen(base + "/").read().decode()
+        self.assertIn("uPlot.iife.min.js", page)
+        self.assertEqual(urllib.request.urlopen(base + "/static/app.js").status, 200)
+        with self.assertRaises(urllib.error.HTTPError):
+            urllib.request.urlopen(base + "/ws/nope")
+
+    def test_port_in_use_is_a_clear_error(self):
+        other = self.ws.WebServer("127.0.0.1", self.srv.port)
+        with self.assertRaises(RuntimeError) as cm:
+            other.start()
+        self.assertIn("could not listen", str(cm.exception))
+
+
+class qa_web_block(gr_unittest.TestCase):
+
+    def test_web_only_sink_lifecycle(self):
+        if _web_modules() is None:
+            self.skipTest("aiohttp not installed")
+        import urllib.request, json, time
+        sink = general_sink(size=32, name="Web Only", display="web", web_port=0,
+                            update_time=0.02)
+        self.assertIsNone(sink.view)
+        self.assertIsNone(sink.widget)
+        self.assertIsNone(sink.panel_collapsed())        # Qt-only API: no-op
+        sink.set_marker(1, "h", 0.5)                      # display API still works
+        self.assertEqual(sink.marker(1), ("h", 0.5, ""))
+        self.assertTrue(sink.start())
+        try:
+            url = sink.web_url()
+            self.assertTrue(url.endswith("/#web-only"))
+            base = url.split("#")[0]
+            self.assertEqual(json.load(urllib.request.urlopen(base + "api/sinks"))[0]["id"],
+                             "web-only")
+            sink.work([np.arange(32, dtype=np.float32)], [])
+            for _ in range(100):                          # the ticker pulls frames
+                if sink.model.frame()[0] > 0:
+                    break
+                time.sleep(0.02)
+            np.testing.assert_allclose(sink.model.frame()[1][0], np.arange(32))
+        finally:
+            self.assertTrue(sink.stop())
+        self.assertIsNone(sink.web_url())
+
+    def test_flowgraph_shutdown_does_not_freeze_display(self):
+        tb = gr.top_block()
+        sink = general_sink(size=16)
+        tb.connect(blocks.vector_source_f(list(np.arange(64.0)), False), sink)
+        tb.run()                                          # source ends -> scheduler stop()
+        self.assertEqual(sink.run_state(), "run")
+        sink.stop_display()                               # the Stop button
+        self.assertEqual(sink.run_state(), "stop")
+        sink.set_run_state("run")
+        self.assertEqual(sink.run_state(), "run")
 
 
 class qa_trace_processor(gr_unittest.TestCase):
