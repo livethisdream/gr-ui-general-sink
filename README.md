@@ -216,6 +216,11 @@ All setters are thread-safe (they're queued onto the Qt GUI thread).
 - `general_sink.py`: the GNU Radio block. It reads stream or vector input, runs it through
   TraceProcessor, and hands frames to GeneralPlot. New input modes only need changes here.
 
+## Roadmap
+
+A browser-based display for the same sink is being designed: see
+[docs/web-display-design.md](docs/web-display-design.md).
+
 ## License
 
 Copyright 2026 Neil Rogers. Licensed under the GNU General Public License v3.0 or later
