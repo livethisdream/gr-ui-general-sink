@@ -42,6 +42,10 @@ Float or complex input (complex plots Re and Im), multiple inputs.
 - The plot keeps short tags ("T1", "Threshold"); tick *Values on plot* to also draw the
   readouts there.
 - Drag the divider to resize it; the ◀/▶ strip collapses it so the plot gets the full width.
+- **Theme:** *Auto* (default) matches the window: white with the stock GNU Radio Qt sink
+  colors (blue, red, green, black…) in a normal flowgraph, dark under a dark Qt theme such
+  as GNU Radio's `dark.qss`. *Light* or *Dark* force it. The panel follows the window's
+  own Qt theme.
 - GRC *Side Panel* option: Open, Collapsed, or Off (bare plot with readouts on the plot,
   handy for several small sinks in one window).
 

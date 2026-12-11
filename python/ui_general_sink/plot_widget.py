@@ -23,7 +23,7 @@ import threading
 
 import numpy as np
 import pyqtgraph as pg
-from PyQt5 import QtCore, QtWidgets
+from PyQt5 import QtCore, QtGui, QtWidgets
 
 _UNITS_RE = re.compile(r"^(.*?)\s*\[(.*)\]\s*$")
 
@@ -63,12 +63,74 @@ class _Bridge(QtCore.QObject):
     call = QtCore.pyqtSignal(object)            # run a callable in the GUI thread
 
 
-_TRACE_COLORS = [(255, 255, 255), (255, 150, 40), (120, 200, 255), (200, 255, 80)]
 _TMODE = {"x": "x", "at x": "x", "peak": "peak", "max": "peak"}
 
 
-_MARKER_COLORS = [(255, 200, 0), (255, 80, 255), (80, 255, 120), (255, 255, 255)]
 _ORIENT = {"h": "h", "horizontal": "h", "v": "v", "vertical": "v"}
+
+THEMES = ("auto", "light", "dark")
+
+# Curve colors follow the stock GNU Radio Qt sinks (blue, red, green, black,
+# cyan, magenta, yellow, dark red, dark green, dark blue); the dark theme uses
+# brighter versions so they read on black.
+_THEME = {
+    "light": {
+        "bg": (255, 255, 255), "fg": (0, 0, 0), "axis": (40, 40, 40),
+        "curves": [(0, 0, 255), (255, 0, 0), (0, 128, 0), (0, 0, 0),
+                   (0, 160, 160), (190, 0, 190), (200, 170, 0), (128, 0, 0),
+                   (0, 100, 0), (0, 0, 128)],
+        "markers": [(205, 125, 0), (190, 0, 190), (0, 140, 120), (90, 90, 90)],
+        "trigger": (110, 160, 0),
+        "traces": [(0, 0, 0), (120, 0, 180), (0, 120, 190), (0, 120, 60)],
+        "label_fill": (255, 255, 255, 210), "dot_edge": (255, 255, 255),
+        "status": {"stop": "#c02020", "ok": "#1a8a3a", "wait": "#a87000"},
+    },
+    "dark": {
+        "bg": (0, 0, 0), "fg": (220, 220, 220), "axis": (160, 160, 160),
+        "curves": [(90, 150, 255), (255, 70, 70), (80, 220, 80), (240, 240, 240),
+                   (0, 220, 220), (255, 90, 255), (255, 230, 60), (200, 80, 80),
+                   (80, 170, 80), (120, 120, 255)],
+        "markers": [(255, 200, 0), (255, 80, 255), (80, 255, 120), (255, 255, 255)],
+        "trigger": (180, 255, 0),
+        "traces": [(255, 255, 255), (255, 150, 40), (120, 200, 255), (200, 255, 80)],
+        "label_fill": (0, 0, 0, 160), "dot_edge": (0, 0, 0),
+        "status": {"stop": "#e05050", "ok": "#50d070", "wait": "#e0c040"},
+    },
+}
+
+# Side panel: palette-based, so it matches whatever Qt theme the flowgraph
+# uses (plain, GNU Radio's dark.qss, a desktop dark mode...).
+_PANEL_QSS_NATIVE = """
+    QFrame#panel { border-left: 1px solid palette(mid); }
+    QFrame#panel QGroupBox { border: 1px solid palette(mid);
+        border-radius: 4px; margin-top: 14px; padding: 6px 4px 4px 4px; }
+    QFrame#panel QGroupBox::title { subcontrol-origin: margin; left: 6px; }
+    QFrame#panel QPushButton { padding: 4px 2px; }
+    QFrame#panel QScrollArea { background: transparent; border: none; }
+    QFrame#panel QWidget#panelBody { background: transparent; }
+"""
+# Explicit Dark theme: a dark panel even in a light window.
+_PANEL_QSS_DARK = """
+    QFrame#panel { background: #141414; border-left: 1px solid #333; }
+    QFrame#panel QLabel, QFrame#panel QCheckBox { color: #ddd; }
+    QFrame#panel QGroupBox { color: #999; border: 1px solid #333;
+        border-radius: 4px; margin-top: 14px; padding: 6px 4px 4px 4px; }
+    QFrame#panel QGroupBox::title { subcontrol-origin: margin; left: 6px; }
+    QFrame#panel QPushButton { background: #2a2a2a; color: #eee;
+        border: 1px solid #444; border-radius: 3px; padding: 4px 2px; }
+    QFrame#panel QScrollArea { background: transparent; border: none; }
+    QFrame#panel QWidget#panelBody { background: transparent; }
+    QFrame#panel QPushButton:hover { background: #3a3a3a; }
+    QFrame#panel QPushButton:pressed { background: #505050; }
+"""
+_FOLD_QSS_NATIVE = ("QToolButton { background: transparent; color: palette(button-text);"
+                    " border: none; border-left: 1px solid palette(mid); }"
+                    "QToolButton:hover { background: palette(midlight); }")
+_FOLD_QSS_DARK = ("QToolButton { background: #1c1c1c; color: #aaa;"
+                  " border: none; border-left: 1px solid #333; }"
+                  "QToolButton:hover { background: #333; color: #fff; }")
+_SPLIT_QSS_DARK = ("QSplitter::handle { background: #2a2a2a; }"
+                   "QSplitter::handle:hover { background: #555; }")
 
 
 class GeneralPlot(QtWidgets.QWidget):
@@ -77,13 +139,20 @@ class GeneralPlot(QtWidgets.QWidget):
                  ylabel="Amplitude", yunits="", ymin=-1.0, ymax=1.0,
                  autoscale=False, update_time=0.10, grid=True, markers=(),
                  trace_markers=(), source=None, panel=True,
-                 panel_collapsed=False, parent=None):
+                 panel_collapsed=False, theme="auto", parent=None):
         """source: callable returning a list of y arrays (one per curve) when
         there is a new frame, or None. Polled every update_time seconds.
         panel: show the side panel (controls, marker toggles and readouts);
         without it, readouts are drawn on the plot.
-        panel_collapsed: start with the panel folded away."""
+        panel_collapsed: start with the panel folded away.
+        theme: 'auto' (match the window: white like the stock GNU Radio sinks,
+        or dark under a dark Qt theme), 'light' or 'dark'."""
         super().__init__(parent)
+        if theme not in THEMES:
+            raise ValueError(f"theme must be one of {THEMES}, not {theme!r}")
+        self._theme_req = theme
+        self._theme = self._resolve_theme(self.palette())
+        self._th = _THEME[self._theme]
         self._source = source
         self._lock = threading.Lock()
         self._size = int(size)
@@ -95,8 +164,6 @@ class GeneralPlot(QtWidgets.QWidget):
         outer.setContentsMargins(0, 0, 0, 0)
         self._split = QtWidgets.QSplitter(QtCore.Qt.Horizontal)
         self._split.setHandleWidth(4)
-        self._split.setStyleSheet("QSplitter::handle { background: #2a2a2a; }"
-                                  "QSplitter::handle:hover { background: #555; }")
         outer.addWidget(self._split)
         left = QtWidgets.QWidget()
         lay = QtWidgets.QVBoxLayout(left)
@@ -104,7 +171,8 @@ class GeneralPlot(QtWidgets.QWidget):
         self._split.addWidget(left)
 
         axes = {o: _EditableAxis(o, self._edit_label) for o in ("bottom", "left")}
-        self._plot = pg.PlotWidget(axisItems=axes, title=name or None)
+        self._plot = pg.PlotWidget(axisItems=axes)
+        self._title = name or ""
         self._plot.showGrid(x=grid, y=grid, alpha=0.3)
         lay.addWidget(self._plot)
         self._lay = lay
@@ -126,11 +194,13 @@ class GeneralPlot(QtWidgets.QWidget):
         curve_names = list(curve_names) or ["Data 0"]
         ncurves = len(curve_names)
         if ncurves > 1:
-            self._plot.addLegend()
+            self._plot.addLegend(offset=(-10, 10), labelTextColor=self._th["fg"],
+                                 brush=pg.mkBrush(*self._th["label_fill"]))
         self._curves = [
-            self._plot.plot(pen=pg.mkPen(pg.intColor(k, hues=max(ncurves, 2)), width=1),
+            self._plot.plot(pen=pg.mkPen(self._curve_color(k), width=1),
                             name=lbl)
             for k, lbl in enumerate(curve_names)]
+        self._apply_theme()
 
         vb = self._plot.getViewBox()
         vb.menu.addSeparator()
@@ -188,21 +258,100 @@ class GeneralPlot(QtWidgets.QWidget):
         self._timer.timeout.connect(self._refresh)
         self._apply_period(update_time)
 
-    # ------------------------------------------------------------ side panel
-    _PANEL_QSS = """
-        QFrame#panel { background: #141414; border-left: 1px solid #333; }
-        QFrame#panel QLabel, QFrame#panel QCheckBox { color: #ddd; }
-        QFrame#panel QGroupBox { color: #999; border: 1px solid #333;
-            border-radius: 4px; margin-top: 14px; padding: 6px 4px 4px 4px; }
-        QFrame#panel QGroupBox::title { subcontrol-origin: margin; left: 6px; }
-        QFrame#panel QPushButton { background: #2a2a2a; color: #eee;
-            border: 1px solid #444; border-radius: 3px; padding: 4px 2px; }
-        QFrame#panel QScrollArea { background: transparent; border: none; }
-        QFrame#panel QWidget#panelBody { background: transparent; }
-        QFrame#panel QPushButton:hover { background: #3a3a3a; }
-        QFrame#panel QPushButton:pressed { background: #505050; }
-    """
+    # ------------------------------------------------------------ theme
+    def _resolve_theme(self, palette):
+        if self._theme_req != "auto":
+            return self._theme_req
+        return "dark" if palette.color(QtGui.QPalette.Window).lightness() < 128 else "light"
 
+    def _curve_color(self, k):
+        c = self._th["curves"]
+        return c[k % len(c)]
+
+    def _marker_color(self, n):
+        if n == 0:                          # reserved: the sink's trigger line
+            return self._th["trigger"]
+        c = self._th["markers"]
+        return c[(n - 1) % len(c)]
+
+    def _trace_color(self, n):
+        c = self._th["traces"]
+        return c[(n - 1) % len(c)]
+
+    def theme(self):
+        """The theme in use: 'light' or 'dark'."""
+        return self._theme
+
+    def showEvent(self, ev):
+        # A Qt style sheet (e.g. GNU Radio's dark.qss) is only reflected in
+        # the palette once the widget is polished, so 'auto' re-checks here.
+        super().showEvent(ev)
+        if self._theme_req == "auto":
+            t = self._resolve_theme(self.palette())
+            if t != self._theme:
+                self._theme, self._th = t, _THEME[t]
+                self._apply_theme()
+
+    def _apply_theme(self):
+        th = self._th
+        self._plot.setBackground(th["bg"])
+        for name in ("left", "bottom"):
+            ax = self._plot.getAxis(name)
+            ax.setPen(pg.mkPen(th["axis"]))
+            ax.setTextPen(pg.mkPen(th["fg"]))
+        for axis, (text, units) in self._labels.items():
+            self._apply_label(axis, text, units)
+        self._plot.setTitle(self._title or None, color=th["fg"], bold=True, size="11pt")
+        legend = self._plot.plotItem.legend
+        if legend is not None:
+            legend.setLabelTextColor(th["fg"])
+            legend.setBrush(pg.mkBrush(*th["label_fill"]))
+            for _sample, label in legend.items:
+                label.setText(label.text, color=th["fg"])
+        for k, c in enumerate(self._curves):
+            c.setPen(pg.mkPen(self._curve_color(k), width=1))
+        for n, m in getattr(self, "_markers", {}).items():
+            self._recolor_line(m, self._marker_color(n), QtCore.Qt.DotLine, 2)
+            self._update_marker_label(n)
+        for n, m in getattr(self, "_tmarkers", {}).items():
+            self._recolor_line(m, self._trace_color(n), QtCore.Qt.DashLine, 1)
+            m["dot"].setBrush(pg.mkBrush(*m["color"]))
+            m["dot"].setPen(pg.mkPen(th["dot_edge"]))
+            self._update_tmarker(n)
+        dark_panel = self._theme_req == "dark"
+        self._panel.setStyleSheet(_PANEL_QSS_DARK if dark_panel else _PANEL_QSS_NATIVE)
+        self._fold.setStyleSheet(_FOLD_QSS_DARK if dark_panel else _FOLD_QSS_NATIVE)
+        self._split.setStyleSheet(_SPLIT_QSS_DARK if dark_panel else "")
+        for key, row in self._rows.items():
+            self._style_check(row["check"], self._items_color(key))
+        if self._has_panel and self._status.text():
+            text = self._status.text()
+            self._status.setText("")
+            self.set_status(text)
+
+    def _recolor_line(self, m, color, style, width):
+        m["color"] = color
+        line = m["line"]
+        line.setPen(pg.mkPen(color, width=width, style=style))
+        line.setHoverPen(pg.mkPen(color, width=width + 1, style=style))
+        line.label.setColor(color)
+        line.label.fill = pg.mkBrush(*self._th["label_fill"])
+        line.label.update()
+
+    def _items_color(self, key):
+        kind, n = key
+        return self._marker_color(n) if kind == "m" else self._trace_color(n)
+
+    @staticmethod
+    def _style_check(cb, color):
+        c = "rgb(%d,%d,%d)" % tuple(color[:3])
+        cb.setStyleSheet(
+            "QCheckBox { color: %s; font-weight: bold; }"
+            "QCheckBox::indicator { width: 10px; height: 10px; border-radius: 2px;"
+            " border: 1px solid %s; background: transparent; }"
+            "QCheckBox::indicator:checked { background: %s; }" % (c, c, c))
+
+    # ------------------------------------------------------------ side panel
     PANEL_WIDTH = 200
     _STRIP = 16
 
@@ -219,15 +368,11 @@ class GeneralPlot(QtWidgets.QWidget):
         self._fold.setFixedWidth(self._STRIP)
         self._fold.setSizePolicy(QtWidgets.QSizePolicy.Fixed,
                                  QtWidgets.QSizePolicy.Expanding)
-        self._fold.setStyleSheet("QToolButton { background: #1c1c1c; color: #aaa;"
-                                 " border: none; border-left: 1px solid #333; }"
-                                 "QToolButton:hover { background: #333; color: #fff; }")
         self._fold.clicked.connect(lambda: self._apply_collapsed(not self._collapsed))
         sl.addWidget(self._fold)
         self._collapsed = False
         self._panel = QtWidgets.QFrame()
         self._panel.setObjectName("panel")
-        self._panel.setStyleSheet(self._PANEL_QSS)
         self._panel.setMinimumWidth(150)
         self._panel.setMaximumWidth(420)
         sl.addWidget(self._panel)
@@ -267,11 +412,11 @@ class GeneralPlot(QtWidgets.QWidget):
         self._rows_lay.setSpacing(4)
         ml.addLayout(self._rows_lay)
         self._no_markers = QtWidgets.QLabel("none (right-click plot to add)")
-        self._no_markers.setStyleSheet("color: #777; font-style: italic;")
+        self._no_markers.setStyleSheet("color: gray; font-style: italic;")
         self._no_markers.setWordWrap(True)
         ml.addWidget(self._no_markers)
         self._inline_box = QtWidgets.QCheckBox("Values on plot")
-        self._inline_box.setStyleSheet("color: #999; margin-top: 4px;")
+        self._inline_box.setStyleSheet("color: gray; margin-top: 4px;")
         self._inline_box.toggled.connect(self.set_values_on_plot)
         ml.addWidget(self._inline_box)
         pl.addWidget(self._mk_box)
@@ -329,12 +474,7 @@ class GeneralPlot(QtWidgets.QWidget):
             v.setSpacing(0)
             cb = QtWidgets.QCheckBox()
             cb.setChecked(key not in self._hidden)
-            c = "rgb(%d,%d,%d)" % color
-            cb.setStyleSheet(
-                "QCheckBox { color: %s; font-weight: bold; }"
-                "QCheckBox::indicator { width: 10px; height: 10px; border-radius: 2px;"
-                " border: 1px solid %s; background: transparent; }"
-                "QCheckBox::indicator:checked { background: %s; }" % (c, c, c))
+            self._style_check(cb, color)
             cb.toggled.connect(lambda on, k=key: self._set_visible(k, on))
             val = QtWidgets.QLabel()
             val.setStyleSheet("font-family: monospace; font-size: 11px; padding-left: 18px;")
@@ -432,10 +572,11 @@ class GeneralPlot(QtWidgets.QWidget):
         self._labels[axis] = [text, units]
         ax = self._plot.getAxis("bottom" if axis == "x" else "left")
         ax.enableAutoSIPrefix(_si_ok(units))
+        style = {"font-weight": "bold", "color": "#%02x%02x%02x" % tuple(self._th["fg"])}
         if units and not _si_ok(units):
-            ax.setLabel(f"{text} ({units})")
+            ax.setLabel(f"{text} ({units})", **style)
         else:
-            ax.setLabel(text, units=units or None)
+            ax.setLabel(text, units=units or None, **style)
         for n in list(getattr(self, "_markers", {})):
             self._update_marker_label(n)
         if hasattr(self, "_tmarkers"):
@@ -453,7 +594,7 @@ class GeneralPlot(QtWidgets.QWidget):
             return
         if old is None:
             # marker 0 is reserved (the sink uses it for the trigger level)
-            color = (180, 255, 0) if n == 0 else _MARKER_COLORS[(n - 1) % len(_MARKER_COLORS)]
+            color = self._marker_color(n)
             line = pg.InfiniteLine(
                 pos=value, angle=0 if o == "h" else 90, movable=True,
                 pen=pg.mkPen(color, width=2, style=QtCore.Qt.DotLine),
@@ -462,13 +603,13 @@ class GeneralPlot(QtWidgets.QWidget):
                                      "position": 0.55 if o == "h" else 0.9,
                                      "anchors": [(0, 1), (0, 1)] if o == "h"
                                      else [(0, 0.5), (0, 0.5)],
-                                     "fill": (0, 0, 0, 160)})
+                                     "fill": self._th["label_fill"]})
             line.setZValue(10)
             line.sigPositionChanged.connect(lambda _l, n=n: self._update_marker_label(n))
             self._plot.addItem(line, ignoreBounds=True)
             old = {"line": line, "orient": o}
         old["text"] = text
-        old["color"] = (180, 255, 0) if n == 0 else _MARKER_COLORS[(n - 1) % len(_MARKER_COLORS)]
+        old["color"] = self._marker_color(n)
         self._markers[n] = old
         old["line"].setVisible(("m", n) not in self._hidden)
         old["line"].setValue(value)
@@ -511,7 +652,7 @@ class GeneralPlot(QtWidgets.QWidget):
             self._update_delta()
             return
         trace = int(min(max(trace, 0), len(self._curves) - 1))
-        color = _TRACE_COLORS[(n - 1) % len(_TRACE_COLORS)]
+        color = self._trace_color(n)
         line = pg.InfiniteLine(
             pos=x, angle=90, movable=(mode == "x"),
             pen=pg.mkPen(color, width=1, style=QtCore.Qt.DashLine),
@@ -519,8 +660,8 @@ class GeneralPlot(QtWidgets.QWidget):
             label="", labelOpts={"color": color,
                                  "position": 0.04 + 0.13 * ((n - 1) % 4),
                                  "anchors": [(0, 1), (0, 1)],
-                                 "fill": (0, 0, 0, 170)})
-        dot = pg.ScatterPlotItem(size=11, symbol="d", pen=pg.mkPen("k"),
+                                 "fill": self._th["label_fill"]})
+        dot = pg.ScatterPlotItem(size=11, symbol="d", pen=pg.mkPen(self._th["dot_edge"]),
                                  brush=pg.mkBrush(*color))
         line.setZValue(11)
         dot.setZValue(12)
@@ -732,8 +873,9 @@ class GeneralPlot(QtWidgets.QWidget):
 
     def set_status(self, text):
         """Show text at the left of the control bar (safe from any thread)."""
-        color = ("#e05050" if text.startswith("STOP") else
-                 "#50d070" if text.startswith(("RUN", "TRIG")) else "#e0c040")
+        st = self._th["status"]
+        color = (st["stop"] if text.startswith("STOP") else
+                 st["ok"] if text.startswith(("RUN", "TRIG")) else st["wait"])
 
         def apply():
             if self._status.text() != text:

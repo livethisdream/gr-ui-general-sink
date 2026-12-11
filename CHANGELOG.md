@@ -1,5 +1,18 @@
 # Changelog
 
+## Unreleased
+
+### Look and feel
+- New *Theme* option, default *Auto*: white background, black axes and the stock GNU Radio
+  Qt sink curve colors (blue, red, green, black, …), so it sits next to the other sinks.
+  Under a dark Qt theme (e.g. GNU Radio's `dark.qss`) it switches to dark automatically.
+  *Light* and *Dark* force a theme.
+- Marker, cursor and trigger-line colors chosen per theme so they read on white or black.
+- Side panel and collapse strip use the window's own Qt palette instead of fixed black.
+- Bold title and axis labels like the stock sinks; legend moved to the top right with a
+  background.
+- New API: `theme()`.
+
 ## v0.2.0 (2026-12-10)
 
 ### Side panel

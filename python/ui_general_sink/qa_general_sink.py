@@ -10,7 +10,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 import numpy as np
 from gnuradio import gr, gr_unittest, blocks
-from PyQt5 import QtWidgets
+from PyQt5 import QtGui, QtWidgets
 
 try:
     from gnuradio.ui_general_sink import general_sink, GeneralPlot, TraceProcessor
@@ -309,6 +309,45 @@ class qa_side_panel(gr_unittest.TestCase):
         self.assertIn("0.5", bare.view._markers[1]["line"].label.textItem.toPlainText())
         texts = [b.text() for b in bare.view.findChildren(QtWidgets.QPushButton)]
         self.assertEqual(texts, ["Run", "Single", "Stop"])   # bar under the plot
+
+
+class qa_theme(gr_unittest.TestCase):
+
+    def bg(self, sink):
+        return sink.view._plot.backgroundBrush().color().getRgb()[:3]
+
+    def test_auto_light_by_default(self):
+        sink = general_sink(nconnections=2, markers=[("h", 0.5, "")])
+        self.assertEqual(sink.theme(), "light")
+        self.assertEqual(self.bg(sink), (255, 255, 255))
+        # stock GNU Radio order: blue, red
+        self.assertEqual(sink.view._curves[0].opts["pen"].color().getRgb()[:3], (0, 0, 255))
+        self.assertEqual(sink.view._curves[1].opts["pen"].color().getRgb()[:3], (255, 0, 0))
+        self.assertEqual(sink.view._plot.getAxis("left").textPen().color().getRgb()[:3], (0, 0, 0))
+
+    def test_forced_dark(self):
+        sink = general_sink(theme="dark", markers=[("h", 0.5, "")])
+        self.assertEqual(sink.theme(), "dark")
+        self.assertEqual(self.bg(sink), (0, 0, 0))
+        self.assertIn("#141414", sink.view._panel.styleSheet())
+
+    def test_auto_follows_dark_palette_on_show(self):
+        sink = general_sink(markers=[("h", 0.5, "")], trace_markers=[("x", 0, 0)])
+        pal = sink.view.palette()
+        pal.setColor(QtGui.QPalette.Window, QtGui.QColor(30, 30, 30))
+        sink.view.setPalette(pal)
+        sink.view.show()
+        _app.processEvents()
+        self.assertEqual(sink.theme(), "dark")
+        self.assertEqual(self.bg(sink), (0, 0, 0))
+        mk = sink.view._markers[1]["line"].pen.color().getRgb()[:3]
+        self.assertEqual(mk, (255, 200, 0))            # dark-theme marker color
+        self.assertNotIn("#141414", sink.view._panel.styleSheet())  # native panel
+        sink.view.hide()
+
+    def test_bad_theme(self):
+        with self.assertRaises(ValueError):
+            general_sink(theme="blue")
 
 
 class qa_trace_processor(gr_unittest.TestCase):
