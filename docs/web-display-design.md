@@ -1,6 +1,6 @@
 # Web display for General Sink: plan and design
 
-Status: draft for review (2026-12-11)
+Status: agreed (2026-12-11); next step M0
 
 ## 1. Goal
 
@@ -206,15 +206,12 @@ New parameters on a *Display* tab:
 M0 is the riskiest step (it touches every feature) but is fully covered by the
 existing tests. M1 is where the browser view first becomes useful.
 
-## 8. Open questions
+## 8. Decisions (2026-12-11)
 
-1. **Default port**: 8090, or something else that doesn't clash with your lab
-   setup?
-2. **Control from the browser**: should browsers get full control by default,
-   or view-only unless enabled?
-3. **Dependency**: is `python3-aiohttp` an acceptable requirement for the web
-   option (Qt-only users won't need it)?
-4. **Dashboard layout**: one page with all web sinks in a grid (in GUI Hint
-   order), or one page per sink with a simple index?
-5. **Plot library**: uPlot (small, fast, MIT) vs a hand-written canvas plot
-   (no third-party code, more work).
+1. **Default port**: 8090, shared by all web sinks in a flowgraph.
+2. **Browser control**: full control by default (the server is local-only
+   unless you choose otherwise); *View only* is an option.
+3. **Dependency**: `python3-aiohttp`, needed only when Display is Web or Both.
+4. **Main page**: all web sinks in one grid (GUI Hint order); each sink also
+   has its own URL.
+5. **Plot library**: uPlot, vendored into the package.
