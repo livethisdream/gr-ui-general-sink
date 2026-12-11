@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## v0.3.0 (2026-12-10)
 
 ### Look and feel
 - New *Theme* option, default *Auto*: white background, black axes and the stock GNU Radio

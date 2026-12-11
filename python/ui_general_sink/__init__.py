@@ -5,7 +5,7 @@ gr-ui-general-sink: a signal analyzer-style Qt GUI sink with flexible input
 interpretation, a general X axis, editable labels and markers.
 """
 
-__version__ = "0.2.0"
+__version__ = "0.3.0"
 
 from .plot_widget import GeneralPlot
 from .general_sink import general_sink
