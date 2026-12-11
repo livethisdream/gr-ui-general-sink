@@ -2,36 +2,29 @@
 # Copyright 2026 Neil Rogers
 # SPDX-License-Identifier: GPL-3.0-or-later
 """
-GeneralPlot: a GNU Radio-agnostic Qt plot widget for gr-ui-general-sink.
+GeneralPlot: the Qt front end of gr-ui-general-sink.
 
-It knows nothing about streams or vectors; a data source hands it one frame
-(a list of y arrays, one per curve) at a time. It owns everything about the
-view:
-  * general X axis: point n at x = x_start + n*x_step
-  * editable X/Y labels and units (GRC, callbacks, or double-click an axis;
-    "Voltage [mV]" sets label and units)
-  * markers: dotted horizontal (Y value) / vertical (X value) callout lines
-  * trace markers: cursors that read (x, y) at a chosen X or at the peak,
-    with T2 - T1 delta shown under the plot
+It draws a ViewModel (view_model.py), which holds all the display state:
+X axis, labels, markers, cursors, readouts, status and the latest frame.
+User actions (dragging a marker, ticking a checkbox, editing a label) become
+ViewModel calls, and the widget redraws from the ViewModel's change events,
+so any other front end sharing the model stays in sync.
 
-All public setters are thread-safe (queued onto the Qt GUI thread).
+Qt-only concerns live here: theme, side panel layout, collapse, "Values on
+plot", buttons and menus.
+
+All public setters are thread-safe.
 Requires: pyqtgraph  (sudo apt install python3-pyqtgraph)
 """
 
 import re
-import threading
 
-import numpy as np
 import pyqtgraph as pg
 from PyQt5 import QtCore, QtGui, QtWidgets
 
+from .view_model import ViewModel, si_ok as _si_ok
+
 _UNITS_RE = re.compile(r"^(.*?)\s*\[(.*)\]\s*$")
-
-
-def _si_ok(units):
-    """SI prefixes make sense for V, Hz, s, m... but not for dB, degrees, %."""
-    u = (units or "").strip().lower()
-    return bool(u) and not (u.startswith("db") or u in ("deg", "°", "%", "rad", "ppm"))
 
 
 class _EditableAxis(pg.AxisItem):
@@ -50,23 +43,8 @@ class _EditableAxis(pg.AxisItem):
 
 
 class _Bridge(QtCore.QObject):
-    """Marshals setter calls from any thread onto the Qt GUI thread."""
-    label = QtCore.pyqtSignal(str, str, str)       # axis, text, units
-    yrange = QtCore.pyqtSignal(float, float)
-    period = QtCore.pyqtSignal(float)
-    xrange = QtCore.pyqtSignal(float, float)
-    marker = QtCore.pyqtSignal(int, str, float, str)  # n, orient, value, text
-    clear = QtCore.pyqtSignal()
-    tmarker = QtCore.pyqtSignal(int, str, float, int)  # n, mode, x, trace
-    tclear = QtCore.pyqtSignal()
-    replot = QtCore.pyqtSignal()
-    call = QtCore.pyqtSignal(object)            # run a callable in the GUI thread
-
-
-_TMODE = {"x": "x", "at x": "x", "peak": "peak", "max": "peak"}
-
-
-_ORIENT = {"h": "h", "horizontal": "h", "v": "v", "vertical": "v"}
+    """Runs callables in the Qt GUI thread (directly if already there)."""
+    call = QtCore.pyqtSignal(object)
 
 THEMES = ("auto", "light", "dark")
 
@@ -139,9 +117,12 @@ class GeneralPlot(QtWidgets.QWidget):
                  ylabel="Amplitude", yunits="", ymin=-1.0, ymax=1.0,
                  autoscale=False, update_time=0.10, grid=True, markers=(),
                  trace_markers=(), source=None, panel=True,
-                 panel_collapsed=False, theme="auto", parent=None):
-        """source: callable returning a list of y arrays (one per curve) when
-        there is a new frame, or None. Polled every update_time seconds.
+                 panel_collapsed=False, theme="auto", model=None, parent=None):
+        """model: the ViewModel to draw. Without one, a ViewModel is built
+        from the other arguments (curve_names ... trace_markers).
+        source: callable returning a list of y arrays (one per curve) when
+        there is a new frame, or None. Polled every update period; frames go
+        into the model, which notifies every front end.
         panel: show the side panel (controls, marker toggles and readouts);
         without it, readouts are drawn on the plot.
         panel_collapsed: start with the panel folded away.
@@ -150,15 +131,19 @@ class GeneralPlot(QtWidgets.QWidget):
         super().__init__(parent)
         if theme not in THEMES:
             raise ValueError(f"theme must be one of {THEMES}, not {theme!r}")
+        if model is None:
+            model = ViewModel(curve_names, size, x_start, x_step, name, xlabel,
+                              xunits, ylabel, yunits, ymin, ymax, autoscale,
+                              update_time, markers, trace_markers)
+        self.model = model
         self._theme_req = theme
         self._theme = self._resolve_theme(self.palette())
         self._th = _THEME[self._theme]
         self._source = source
-        self._lock = threading.Lock()
-        self._size = int(size)
-        self._x_start, self._x_step = float(x_start), float(x_step)
-        self._t = self._make_x()
-        self._labels = {"x": [xlabel, xunits], "y": [ylabel, yunits]}
+        self._markers = {}   # n -> {"line", "orient", "color"}   (drawn items)
+        self._tmarkers = {}  # n -> {"line", "dot", "mode", "color"}
+        self._bridge = _Bridge()
+        self._bridge.call.connect(lambda fn: fn())
 
         outer = QtWidgets.QHBoxLayout(self)
         outer.setContentsMargins(0, 0, 0, 0)
@@ -172,13 +157,12 @@ class GeneralPlot(QtWidgets.QWidget):
 
         axes = {o: _EditableAxis(o, self._edit_label) for o in ("bottom", "left")}
         self._plot = pg.PlotWidget(axisItems=axes)
-        self._title = name or ""
+        self._title = model.name
         self._plot.showGrid(x=grid, y=grid, alpha=0.3)
         lay.addWidget(self._plot)
         self._lay = lay
         self._bar = None          # bottom control bar (only without the panel)
         self._rows = {}           # ("m"|"t", n) -> {"widget", "check", "value"}
-        self._hidden = set()      # ("m"|"t", n) markers switched off
         self._has_panel = bool(panel)
         self._inline = not panel  # draw readouts on the plot
         self._build_panel()
@@ -191,15 +175,13 @@ class GeneralPlot(QtWidgets.QWidget):
         if panel and panel_collapsed:
             self._apply_collapsed(True)
 
-        curve_names = list(curve_names) or ["Data 0"]
-        ncurves = len(curve_names)
-        if ncurves > 1:
+        names = model.curve_names()
+        if len(names) > 1:
             self._plot.addLegend(offset=(-10, 10), labelTextColor=self._th["fg"],
                                  brush=pg.mkBrush(*self._th["label_fill"]))
         self._curves = [
-            self._plot.plot(pen=pg.mkPen(self._curve_color(k), width=1),
-                            name=lbl)
-            for k, lbl in enumerate(curve_names)]
+            self._plot.plot(pen=pg.mkPen(self._curve_color(k), width=1), name=lbl)
+            for k, lbl in enumerate(names)]
         self._apply_theme()
 
         vb = self._plot.getViewBox()
@@ -213,50 +195,31 @@ class GeneralPlot(QtWidgets.QWidget):
             lambda: self._add_marker_here("h"))
         vb.menu.addAction("Add vertical marker").triggered.connect(
             lambda: self._add_marker_here("v"))
-        vb.menu.addAction("Clear markers").triggered.connect(self._apply_clear)
+        vb.menu.addAction("Clear markers").triggered.connect(model.clear_markers)
         vb.menu.addSeparator()
         vb.menu.addAction("Add trace marker").triggered.connect(
             lambda: self._add_tmarker_here("x"))
         vb.menu.addAction("Add peak marker").triggered.connect(
             lambda: self._add_tmarker_here("peak"))
-        vb.menu.addAction("Clear trace markers").triggered.connect(self._apply_tclear)
-        self._tmarkers = {}  # n -> {"line", "dot", "mode", "trace", "xy"}
-        self._last = [None] * len(self._curves)   # last plotted y per curve
-        self._markers = {}   # n -> {"line": InfiniteLine, "orient": "h"/"v", "text": str}
+        vb.menu.addAction("Clear trace markers").triggered.connect(model.clear_trace_markers)
 
-        self._bridge = _Bridge()
-        self._bridge.label.connect(self._apply_label)
-        self._bridge.yrange.connect(self._apply_yrange)
-        self._bridge.period.connect(self._apply_period)
-        self._bridge.xrange.connect(self._apply_xrange)
-        self._bridge.marker.connect(self._apply_marker)
-        self._bridge.clear.connect(self._apply_clear)
-        self._bridge.tmarker.connect(self._apply_tmarker)
-        self._bridge.tclear.connect(self._apply_tclear)
-        self._bridge.replot.connect(self._replot)
-        self._bridge.call.connect(lambda fn: fn())
-
-        self._apply_label("x", xlabel, xunits)
-        self._apply_label("y", ylabel, yunits)
-        if autoscale:
+        # draw the model's current state, then follow its changes
+        if model.autoscale():
             self._plot.enableAutoRange(axis="y")
         else:
-            self._apply_yrange(ymin, ymax)
-        self._apply_xrange(self._t[0], self._t[-1])
-        # markers: sequence of (orient, value[, text]); index i -> marker i+1
-        for n, m in enumerate(markers or (), start=1):
-            if m:
-                orient, value, text = (tuple(m) + ("",))[:3]
-                self._apply_marker(n, orient, float(value), str(text))
-        # trace_markers: sequence of (mode, x[, trace]); mode 'x' | 'peak' | 'none'
-        for n, m in enumerate(trace_markers or (), start=1):
-            if m:
-                mode, x, trace = (tuple(m) + (0,))[:3]
-                self._apply_tmarker(n, str(mode), float(x), int(trace))
+            self._sync_yrange()
+        self._sync_xrange()
+        for n in model.markers():
+            self._sync_marker(n)
+        for n in model.trace_markers():
+            self._sync_tmarker(n)
+        self._sync_frame()
+        self._sync_status()
+        model.subscribe(self._on_model)
 
         self._timer = QtCore.QTimer(self)
         self._timer.timeout.connect(self._refresh)
-        self._apply_period(update_time)
+        self._apply_period(model.update_time())
 
     # ------------------------------------------------------------ theme
     def _resolve_theme(self, palette):
@@ -299,8 +262,8 @@ class GeneralPlot(QtWidgets.QWidget):
             ax = self._plot.getAxis(name)
             ax.setPen(pg.mkPen(th["axis"]))
             ax.setTextPen(pg.mkPen(th["fg"]))
-        for axis, (text, units) in self._labels.items():
-            self._apply_label(axis, text, units)
+        for axis in ("x", "y"):
+            self._sync_label(axis)
         self._plot.setTitle(self._title or None, color=th["fg"], bold=True, size="11pt")
         legend = self._plot.plotItem.legend
         if legend is not None:
@@ -310,24 +273,22 @@ class GeneralPlot(QtWidgets.QWidget):
                 label.setText(label.text, color=th["fg"])
         for k, c in enumerate(self._curves):
             c.setPen(pg.mkPen(self._curve_color(k), width=1))
-        for n, m in getattr(self, "_markers", {}).items():
+        for n, m in self._markers.items():
             self._recolor_line(m, self._marker_color(n), QtCore.Qt.DotLine, 2)
-            self._update_marker_label(n)
-        for n, m in getattr(self, "_tmarkers", {}).items():
+            self._sync_marker(n)
+        for n, m in self._tmarkers.items():
             self._recolor_line(m, self._trace_color(n), QtCore.Qt.DashLine, 1)
             m["dot"].setBrush(pg.mkBrush(*m["color"]))
             m["dot"].setPen(pg.mkPen(th["dot_edge"]))
-            self._update_tmarker(n)
+            self._sync_tmarker(n)
         dark_panel = self._theme_req == "dark"
         self._panel.setStyleSheet(_PANEL_QSS_DARK if dark_panel else _PANEL_QSS_NATIVE)
         self._fold.setStyleSheet(_FOLD_QSS_DARK if dark_panel else _FOLD_QSS_NATIVE)
         self._split.setStyleSheet(_SPLIT_QSS_DARK if dark_panel else "")
         for key, row in self._rows.items():
             self._style_check(row["check"], self._items_color(key))
-        if self._has_panel and self._status.text():
-            text = self._status.text()
-            self._status.setText("")
-            self.set_status(text)
+        if self._has_panel:
+            self._sync_status()
 
     def _recolor_line(self, m, color, style, width):
         m["color"] = color
@@ -473,7 +434,7 @@ class GeneralPlot(QtWidgets.QWidget):
             v.setContentsMargins(0, 0, 0, 0)
             v.setSpacing(0)
             cb = QtWidgets.QCheckBox()
-            cb.setChecked(key not in self._hidden)
+            cb.setChecked(self._model_visible(key))
             self._style_check(cb, color)
             cb.toggled.connect(lambda on, k=key: self._set_visible(k, on))
             val = QtWidgets.QLabel()
@@ -521,41 +482,100 @@ class GeneralPlot(QtWidgets.QWidget):
         return [m["line"]] + ([m["dot"]] if "dot" in m else [])
 
     def _set_visible(self, key, on):
-        if on:
-            self._hidden.discard(key)
+        """Checkbox clicked: the model decides, the event redraws."""
+        kind, n = key
+        if kind == "m":
+            self.model.set_marker_visible(n, on)
         else:
-            self._hidden.add(key)
-        for it in self._items(key):
-            it.setVisible(on)
+            self.model.set_trace_marker_visible(n, on)
+
+    def _model_visible(self, key):
+        kind, n = key
+        return (self.model.marker_visible(n) if kind == "m"
+                else self.model.trace_marker_visible(n))
+
+    def _show_check(self, key, on):
         row = self._rows.get(key)
         if row is not None and row["check"].isChecked() != on:
             row["check"].blockSignals(True)
             row["check"].setChecked(on)
             row["check"].blockSignals(False)
-        self._update_delta()
 
     def _label_text(self, text):
         return text.replace("{", "{{").replace("}", "}}")
 
+    # ------------------------------------------------------------ model events
+    def _on_model(self, event, data):
+        """ViewModel listener: may run in any thread."""
+        try:
+            self._bridge.call.emit(lambda: self._handle(event, data))
+        except RuntimeError:          # widget already destroyed
+            self.model.unsubscribe(self._on_model)
+
+    def _handle(self, event, data):
+        if event == "frame":
+            self._sync_frame()
+        elif event == "marker":
+            self._sync_marker(data)
+        elif event == "tmarker":
+            self._sync_tmarker(data)
+            self._update_delta()
+        elif event == "labels":
+            self._sync_label(data)
+            for n in list(self._markers):
+                self._sync_marker(n)
+            for n in list(self._tmarkers):
+                self._sync_tmarker(n)
+            self._update_delta()
+        elif event == "xaxis":
+            self._sync_xrange()
+            self._sync_frame()
+        elif event == "yrange":
+            self._sync_yrange()
+        elif event == "status":
+            self._sync_status()
+        elif event == "period":
+            self._apply_period(data)
+
     # ------------------------------------------------------------ data
+    @property
+    def _t(self):
+        return self.model.t
+
     def _refresh(self):
         frame = self._source() if self._source is not None else None
         if frame is not None:
-            self.set_frame(frame)
+            self.model.set_frame(frame)
 
     def set_frame(self, ys):
-        """Plot one frame: a list of y arrays, one per curve (GUI thread only)."""
-        with self._lock:
-            t = self._t
+        """Plot one frame: a list of y arrays, one per curve."""
+        self.model.set_frame(ys)
+
+    def _sync_frame(self):
+        _seq, ys = self.model.frame()
+        t = self.model.t
         for c, y in zip(self._curves, ys):
-            c.setData(t[:len(y)], y)
-        self._last = [c.yData for c in self._curves]
-        self._update_tmarkers()
+            if y is not None:
+                c.setData(t[:len(y)], y)
+        for n in list(self._tmarkers):
+            self._sync_tmarker(n)
+        self._update_delta()
+
+    def _sync_xrange(self):
+        a, b = self.model.x_range()
+        self._plot.setXRange(a, b, padding=0)
+
+    def _sync_yrange(self):
+        lo, hi = self.model.y_axis()
+        self._plot.setYRange(lo, hi, padding=0)
+
+    def _apply_period(self, sec):
+        self._timer.start(max(10, int(sec * 1000)))
 
     # ------------------------------------------------------------ labels
     def _edit_label(self, orientation):
         axis = "x" if orientation == "bottom" else "y"
-        text, units = self._labels[axis]
+        text, units = self.model.xlabel() if axis == "x" else self.model.ylabel()
         cur = f"{text} [{units}]" if units else text
         new, ok = QtWidgets.QInputDialog.getText(
             self, "Edit axis label",
@@ -563,13 +583,11 @@ class GeneralPlot(QtWidgets.QWidget):
             text=cur)
         if ok:
             m = _UNITS_RE.match(new)
-            if m:
-                self._apply_label(axis, m.group(1), m.group(2))
-            else:
-                self._apply_label(axis, new, "")
+            text, units = (m.group(1), m.group(2)) if m else (new, "")
+            (self.model.set_xlabel if axis == "x" else self.model.set_ylabel)(text, units)
 
-    def _apply_label(self, axis, text, units):
-        self._labels[axis] = [text, units]
+    def _sync_label(self, axis):
+        text, units = self.model.xlabel() if axis == "x" else self.model.ylabel()
         ax = self._plot.getAxis("bottom" if axis == "x" else "left")
         ax.enableAutoSIPrefix(_si_ok(units))
         style = {"font-weight": "bold", "color": "#%02x%02x%02x" % tuple(self._th["fg"])}
@@ -577,26 +595,23 @@ class GeneralPlot(QtWidgets.QWidget):
             ax.setLabel(f"{text} ({units})", **style)
         else:
             ax.setLabel(text, units=units or None, **style)
-        for n in list(getattr(self, "_markers", {})):
-            self._update_marker_label(n)
-        if hasattr(self, "_tmarkers"):
-            self._update_tmarkers()
 
     # ------------------------------------------------------------ markers
-    def _apply_marker(self, n, orient, value, text=""):
-        o = _ORIENT.get(str(orient).lower())
-        old = self._markers.pop(n, None)
-        if old is not None and (o is None or old["orient"] != o):
-            self._plot.removeItem(old["line"])
-            old = None
-        if o is None:              # "none"/"" removes the marker
+    def _sync_marker(self, n):
+        st = self.model.marker_state(n)
+        item = self._markers.get(n)
+        if item is not None and (st is None or item["orient"] != st["orient"]):
+            self._plot.removeItem(item["line"])
+            del self._markers[n]
+            item = None
+        if st is None:
             self._drop_row("m", n)
             return
-        if old is None:
-            # marker 0 is reserved (the sink uses it for the trigger level)
-            color = self._marker_color(n)
+        o = st["orient"]
+        if item is None:
+            color = self._marker_color(n)    # marker 0: the sink's trigger line
             line = pg.InfiniteLine(
-                pos=value, angle=0 if o == "h" else 90, movable=True,
+                pos=st["value"], angle=0 if o == "h" else 90, movable=True,
                 pen=pg.mkPen(color, width=2, style=QtCore.Qt.DotLine),
                 hoverPen=pg.mkPen(color, width=3, style=QtCore.Qt.DotLine),
                 label="", labelOpts={"color": color, "movable": True,
@@ -605,204 +620,112 @@ class GeneralPlot(QtWidgets.QWidget):
                                      else [(0, 0.5), (0, 0.5)],
                                      "fill": self._th["label_fill"]})
             line.setZValue(10)
-            line.sigPositionChanged.connect(lambda _l, n=n: self._update_marker_label(n))
+            line.sigPositionChanged.connect(
+                lambda l, n=n: self.model.move_marker(n, l.value()))
             self._plot.addItem(line, ignoreBounds=True)
-            old = {"line": line, "orient": o}
-        old["text"] = text
-        old["color"] = self._marker_color(n)
-        self._markers[n] = old
-        old["line"].setVisible(("m", n) not in self._hidden)
-        old["line"].setValue(value)
-        self._update_marker_label(n)
-
-    def _update_marker_label(self, n):
-        m = self._markers.get(n)
-        if m is None:
-            return
-        val = self._fmt("y" if m["orient"] == "h" else "x", m["line"].value())
-        tag = m["text"] or f"M{n}"
-        txt = f"{tag}: {val}" if self._inline else tag
-        m["line"].label.setFormat(self._label_text(txt))
-        axis = "Y" if m["orient"] == "h" else "X"
-        title = tag if n == 0 or not m["text"] else f"M{n} {tag}"
-        self._set_row("m", n, m["color"], title, f"{axis} = {val}")
+            item = {"line": line, "orient": o, "color": color}
+            self._markers[n] = item
+        line = item["line"]
+        if line.value() != st["value"]:
+            line.setValue(st["value"])
+        line.setVisible(st["visible"])
+        tag = self.model.marker_tag(n)
+        val = self.model.marker_value_text(n)
+        line.label.setFormat(self._label_text(f"{tag}: {val}" if self._inline else tag))
+        self._set_row("m", n, item["color"], self.model.marker_title(n),
+                      self.model.readout("m", n))
+        self._show_check(("m", n), st["visible"])
 
     def _add_marker_here(self, orient):
         (x0, x1), (y0, y1) = self._plot.getViewBox().viewRange()
-        n = 1
-        while n in self._markers:
-            n += 1
-        self._apply_marker(n, orient, (y0 + y1) / 2 if orient == "h" else (x0 + x1) / 2)
-
-    def _apply_clear(self):
-        for n, m in list(self._markers.items()):
-            self._plot.removeItem(m["line"])
-            self._drop_row("m", n)
-        self._markers.clear()
+        self.model.set_marker(self.model.free_marker(), orient,
+                              (y0 + y1) / 2 if orient == "h" else (x0 + x1) / 2)
 
     # ------------------------------------------------------------ trace markers
-    def _apply_tmarker(self, n, mode, x=0.0, trace=0):
-        mode = _TMODE.get(str(mode).lower())
-        old = self._tmarkers.pop(n, None)
-        if old is not None:
-            self._plot.removeItem(old["line"])
-            self._plot.removeItem(old["dot"])
-        if mode is None:
+    def _sync_tmarker(self, n):
+        st = self.model.trace_marker_state(n)
+        item = self._tmarkers.get(n)
+        if st is None:
+            if item is not None:
+                self._plot.removeItem(item["line"])
+                self._plot.removeItem(item["dot"])
+                del self._tmarkers[n]
             self._drop_row("t", n)
-            self._update_delta()
             return
-        trace = int(min(max(trace, 0), len(self._curves) - 1))
-        color = self._trace_color(n)
-        line = pg.InfiniteLine(
-            pos=x, angle=90, movable=(mode == "x"),
-            pen=pg.mkPen(color, width=1, style=QtCore.Qt.DashLine),
-            hoverPen=pg.mkPen(color, width=2, style=QtCore.Qt.DashLine),
-            label="", labelOpts={"color": color,
-                                 "position": 0.04 + 0.13 * ((n - 1) % 4),
-                                 "anchors": [(0, 1), (0, 1)],
-                                 "fill": self._th["label_fill"]})
-        dot = pg.ScatterPlotItem(size=11, symbol="d", pen=pg.mkPen(self._th["dot_edge"]),
-                                 brush=pg.mkBrush(*color))
-        line.setZValue(11)
-        dot.setZValue(12)
-        self._plot.addItem(line, ignoreBounds=True)
-        self._plot.addItem(dot, ignoreBounds=True)
-        m = {"line": line, "dot": dot, "mode": mode, "trace": trace,
-             "xy": (None, None), "color": color}
-        self._tmarkers[n] = m
-        on = ("t", n) not in self._hidden
-        line.setVisible(on)
-        dot.setVisible(on)
-        line.sigPositionChanged.connect(lambda _l, n=n: self._update_tmarker(n))
-        line.sigPositionChangeFinished.connect(lambda _l, n=n: self._snap_tmarker(n))
-        self._update_tmarker(n)
-        self._update_delta()
-
-    def _sample_at(self, x):
-        idx = int(round((x - self._x_start) / self._x_step))
-        return min(max(idx, 0), self._size - 1)
+        if item is None:
+            color = self._trace_color(n)
+            line = pg.InfiniteLine(
+                pos=st["x"], angle=90, movable=(st["mode"] == "x"),
+                pen=pg.mkPen(color, width=1, style=QtCore.Qt.DashLine),
+                hoverPen=pg.mkPen(color, width=2, style=QtCore.Qt.DashLine),
+                label="", labelOpts={"color": color,
+                                     "position": 0.04 + 0.13 * ((n - 1) % 4),
+                                     "anchors": [(0, 1), (0, 1)],
+                                     "fill": self._th["label_fill"]})
+            dot = pg.ScatterPlotItem(size=11, symbol="d", pen=pg.mkPen(self._th["dot_edge"]),
+                                     brush=pg.mkBrush(*color))
+            line.setZValue(11)
+            dot.setZValue(12)
+            self._plot.addItem(line, ignoreBounds=True)
+            self._plot.addItem(dot, ignoreBounds=True)
+            line.sigPositionChanged.connect(
+                lambda l, n=n: self.model.move_trace_marker(n, l.value()))
+            line.sigPositionChangeFinished.connect(lambda _l, n=n: self._snap_tmarker(n))
+            item = {"line": line, "dot": dot, "color": color}
+            self._tmarkers[n] = item
+        item["mode"] = st["mode"]
+        line, dot = item["line"], item["dot"]
+        line.setMovable(st["mode"] == "x")
+        if line.value() != st["x"]:
+            line.blockSignals(True)
+            line.setValue(st["x"])
+            line.blockSignals(False)
+        xv, yv = st["xy"]
+        if yv is None:
+            dot.setData([], [])
+        else:
+            dot.setData([xv], [yv])
+        line.setVisible(st["visible"])
+        dot.setVisible(st["visible"])
+        tag = self.model.trace_tag(n)
+        txt = (f"{tag}: {self.model.fmt('x', xv)}, {self.model.fmt('y', yv)}"
+               if self._inline else tag)
+        line.label.setFormat(self._label_text(txt))
+        self._set_row("t", n, item["color"], tag, self.model.readout("t", n))
+        self._show_check(("t", n), st["visible"])
 
     def _snap_tmarker(self, n):
-        m = self._tmarkers.get(n)
-        if m is not None and m["mode"] == "x":
-            m["line"].setValue(float(self._t[self._sample_at(m["line"].value())]))
-
-    def _update_tmarker(self, n):
-        m = self._tmarkers.get(n)
-        if m is None:
-            return
-        y = self._last[m["trace"]]
-        if m["mode"] == "peak" and y is not None and len(y):
-            idx = int(np.argmax(y))
-            m["line"].blockSignals(True)
-            m["line"].setValue(float(self._t[idx]))
-            m["line"].blockSignals(False)
-        else:
-            idx = self._sample_at(m["line"].value())
-        xv = float(self._t[idx])
-        yv = float(y[idx]) if y is not None and idx < len(y) else None
-        m["xy"] = (xv, yv)
-        if yv is None:
-            m["dot"].setData([], [])
-        else:
-            m["dot"].setData([xv], [yv])
-        tag = f"T{n}" + (" peak" if m["mode"] == "peak" else "")
-        xs, ys = self._fmt('x', xv), self._fmt('y', yv)
-        txt = f"{tag}: {xs}, {ys}" if self._inline else tag
-        m["line"].label.setFormat(self._label_text(txt))
-        names = self.curve_names()
-        on = f"on {names[m['trace']]}\n" if len(names) > 1 else ""
-        self._set_row("t", n, m["color"], tag, f"{on}X = {xs}\nY = {ys}")
-
-    def _update_tmarkers(self):
-        for n in list(self._tmarkers):
-            self._update_tmarker(n)
-        self._update_delta()
-
-    def _update_delta(self):
-        d = self.trace_marker_delta()
-        if d is not None and ({("t", 1), ("t", 2)} & self._hidden):
-            d = None                       # a hidden cursor: no delta
-        if self._has_panel:
-            self._delta_box.setVisible(d is not None)
-            if d is not None:
-                self._delta.setText(f"\u0394X = {self._fmt('x', d[0])}\n"
-                                    f"\u0394Y = {self._fmt('y', d[1])}")
-        else:
-            self._delta.setVisible(d is not None)
-            if d is not None:
-                self._delta.setText(f"T2 \u2212 T1:   \u0394X = {self._fmt('x', d[0])}"
-                                    f"    \u0394Y = {self._fmt('y', d[1])}")
-
-    def _fmt(self, axis, v):
-        if v is None:
-            return "--"
-        units = self._labels[axis][1]
-        if _si_ok(units):
-            return pg.siFormat(v, suffix=units)
-        return f"{v:.4g} {units}".rstrip()
+        item = self._tmarkers.get(n)
+        if item is not None:
+            self.model.move_trace_marker(n, item["line"].value(), snap=True)
 
     def _add_tmarker_here(self, mode):
         (x0, x1), _ = self._plot.getViewBox().viewRange()
-        n = 1
-        while n in self._tmarkers:
-            n += 1
-        self._apply_tmarker(n, mode, (x0 + x1) / 2, 0)
+        self.model.set_trace_marker(self.model.free_trace_marker(), mode, (x0 + x1) / 2, 0)
 
-    def _apply_tclear(self):
-        for n in list(self._tmarkers):
-            self._apply_tmarker(n, "none")
+    def _update_delta(self):
+        d = self.model.visible_delta()
+        fmt = self.model.fmt
+        if self._has_panel:
+            self._delta_box.setVisible(d is not None)
+            if d is not None:
+                self._delta.setText(f"\u0394X = {fmt('x', d[0])}\n"
+                                    f"\u0394Y = {fmt('y', d[1])}")
+        else:
+            self._delta.setVisible(d is not None)
+            if d is not None:
+                self._delta.setText(f"T2 \u2212 T1:   \u0394X = {fmt('x', d[0])}"
+                                    f"    \u0394Y = {fmt('y', d[1])}")
 
-    def _replot(self):
-        if any(y is not None for y in self._last):
-            self.set_frame([y if y is not None else [] for y in self._last])
-
-    def _apply_yrange(self, ymin, ymax):
-        self._plot.setYRange(ymin, ymax, padding=0)
-
-    def _apply_xrange(self, a, b):
-        self._plot.setXRange(min(a, b), max(a, b), padding=0)
-
-    def _make_x(self):
-        return self._x_start + np.arange(self._size) * self._x_step
-
-    def _apply_period(self, sec):
-        self._timer.start(max(10, int(sec * 1000)))
-
-    # ------------------------------------------------------------ public API
-    # Safe to call from any thread (GRC callbacks, QT GUI Entry, etc.)
-    def set_xlabel(self, text, units=""):
-        self._bridge.label.emit("x", str(text), str(units))
-
-    def set_ylabel(self, text, units=""):
-        self._bridge.label.emit("y", str(text), str(units))
-
-    def xlabel(self):
-        return tuple(self._labels["x"])
-
-    def ylabel(self):
-        return tuple(self._labels["y"])
-
-    def set_y_axis(self, ymin, ymax):
-        self._bridge.yrange.emit(float(ymin), float(ymax))
-
-    def set_update_time(self, sec):
-        self._bridge.period.emit(float(sec))
-
-    def set_x_axis(self, x_start, x_step):
-        """Point n is plotted at x = x_start + n * x_step."""
-        with self._lock:
-            self._x_start, self._x_step = float(x_start), float(x_step)
-            self._t = self._make_x()
-            t0, t1 = self._t[0], self._t[-1]
-        self._bridge.xrange.emit(t0, t1)
-        self._bridge.replot.emit()
-
-    def set_x_start(self, x_start):
-        self.set_x_axis(x_start, self._x_step)
-
-    def set_x_step(self, x_step):
-        self.set_x_axis(self._x_start, x_step)
+    # ------------------------------------------------------------ status
+    def _sync_status(self):
+        text = self.model.status()
+        st = self._th["status"]
+        color = (st["stop"] if text.startswith("STOP") else
+                 st["ok"] if text.startswith(("RUN", "TRIG")) else st["wait"])
+        self._status.setText(text)
+        self._status.setStyleSheet(
+            "font-family: monospace; font-weight: bold; padding: 3px; color: %s;" % color)
 
     # ------------------------------------------------------------ extension hooks
     def call_in_gui(self, fn):
@@ -872,21 +795,13 @@ class GeneralPlot(QtWidgets.QWidget):
         return b
 
     def set_status(self, text):
-        """Show text at the left of the control bar (safe from any thread)."""
-        st = self._th["status"]
-        color = (st["stop"] if text.startswith("STOP") else
-                 st["ok"] if text.startswith(("RUN", "TRIG")) else st["wait"])
-
-        def apply():
-            if self._status.text() != text:
-                self._status.setText(text)
-                self._status.setStyleSheet(
-                    "font-family: monospace; font-weight: bold; padding: 3px; color: %s;" % color)
-        self.call_in_gui(apply)
+        """Status text in the Run control section (safe from any thread)."""
+        self.model.set_status(text)
 
     def status(self):
-        return self._status.text()
+        return self.model.status()
 
+    # ------------------------------------------------------------ Qt-only state
     def set_panel_collapsed(self, on=True):
         """Fold the side panel away (True) or open it (safe from any thread)."""
         self.call_in_gui(lambda: self._apply_collapsed(bool(on)))
@@ -903,80 +818,37 @@ class GeneralPlot(QtWidgets.QWidget):
                 self._inline_box.setChecked(bool(on))
                 self._inline_box.blockSignals(False)
             for n in list(self._markers):
-                self._update_marker_label(n)
-            self._update_tmarkers()
+                self._sync_marker(n)
+            for n in list(self._tmarkers):
+                self._sync_tmarker(n)
         self.call_in_gui(apply)
-
-    def set_marker_visible(self, n, on=True):
-        """Show or hide marker n without removing it (safe from any thread)."""
-        self.call_in_gui(lambda: self._set_visible(("m", int(n)), bool(on)))
-
-    def set_trace_marker_visible(self, n, on=True):
-        """Show or hide trace marker n without removing it (safe from any thread)."""
-        self.call_in_gui(lambda: self._set_visible(("t", int(n)), bool(on)))
-
-    def marker_visible(self, n):
-        return ("m", n) not in self._hidden
-
-    def trace_marker_visible(self, n):
-        return ("t", n) not in self._hidden
-
-    def readout(self, kind, n):
-        """Panel readout text for marker ('m', n) or trace marker ('t', n)."""
-        row = self._rows.get((kind, n))
-        return None if row is None else row["value"].text()
 
     def marker_line(self, n):
         """The pyqtgraph InfiniteLine of marker n, or None (GUI thread)."""
         m = self._markers.get(n)
         return None if m is None else m["line"]
 
-    def curve_names(self):
-        return [c.name() for c in self._curves]
 
-    def x_axis(self):
-        return (self._x_start, self._x_step)
+# Display-state API: delegated to the ViewModel (thread-safe there).
+MODEL_API = (
+    "set_xlabel", "set_ylabel", "xlabel", "ylabel", "set_y_axis",
+    "set_update_time", "set_x_axis", "set_x_start", "set_x_step", "x_axis",
+    "set_samp_rate", "curve_names",
+    "set_marker", "remove_marker", "clear_markers", "marker",
+    "set_trace_marker", "remove_trace_marker", "clear_trace_markers",
+    "trace_marker", "trace_marker_delta",
+    "set_marker_visible", "set_trace_marker_visible", "marker_visible",
+    "trace_marker_visible", "readout",
+)
 
-    def set_marker(self, n, orient, value=0.0, text=""):
-        """Place marker n: orient 'h' (constant Y) or 'v' (constant X);
-        'none' or '' removes it. text is an optional callout label."""
-        self._bridge.marker.emit(int(n), str(orient or ""), float(value), str(text))
 
-    def remove_marker(self, n):
-        self.set_marker(n, "none")
+def _delegate(name):
+    def method(self, *args, **kwargs):
+        return getattr(self.model, name)(*args, **kwargs)
+    method.__name__ = name
+    method.__doc__ = getattr(ViewModel, name).__doc__
+    return method
 
-    def clear_markers(self):
-        self._bridge.clear.emit()
 
-    def marker(self, n):
-        """(orient, value, text) for marker n, or None."""
-        m = self._markers.get(n)
-        return None if m is None else (m["orient"], m["line"].value(), m["text"])
-
-    def set_trace_marker(self, n, mode, x=0.0, trace=0):
-        """Trace marker n on curve number `trace` (legend order, from 0).
-        mode 'x' reads the trace at X = x; 'peak' tracks the maximum;
-        'none' or '' removes it."""
-        self._bridge.tmarker.emit(int(n), str(mode or ""), float(x), int(trace))
-
-    def remove_trace_marker(self, n):
-        self.set_trace_marker(n, "none")
-
-    def clear_trace_markers(self):
-        self._bridge.tclear.emit()
-
-    def trace_marker(self, n):
-        """(x, y) currently read by trace marker n, or None."""
-        m = self._tmarkers.get(n)
-        return None if m is None else m["xy"]
-
-    def trace_marker_delta(self):
-        """(dx, dy) = marker 2 - marker 1, or None unless both have readings."""
-        a, b = self.trace_marker(1), self.trace_marker(2)
-        if a is None or b is None or None in a or None in b:
-            return None
-        return (b[0] - a[0], b[1] - a[1])
-
-    def set_samp_rate(self, samp_rate):
-        """Convenience for time plots: x_step = 1/samp_rate."""
-        self.set_x_step(1.0 / float(samp_rate))
+for _name in MODEL_API:
+    setattr(GeneralPlot, _name, _delegate(_name))

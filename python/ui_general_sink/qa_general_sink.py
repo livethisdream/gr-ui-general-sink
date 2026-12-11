@@ -13,11 +13,11 @@ from gnuradio import gr, gr_unittest, blocks
 from PyQt5 import QtGui, QtWidgets
 
 try:
-    from gnuradio.ui_general_sink import general_sink, GeneralPlot, TraceProcessor
+    from gnuradio.ui_general_sink import general_sink, GeneralPlot, TraceProcessor, ViewModel
     from gnuradio.ui_general_sink.trigger import StreamTrigger, vector_trigger_mask
 except ImportError:  # running from the source tree
     sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-    from ui_general_sink import general_sink, GeneralPlot, TraceProcessor
+    from ui_general_sink import general_sink, GeneralPlot, TraceProcessor, ViewModel
     from ui_general_sink.trigger import StreamTrigger, vector_trigger_mask
 
 _app = QtWidgets.QApplication.instance() or QtWidgets.QApplication(sys.argv)
@@ -348,6 +348,96 @@ class qa_theme(gr_unittest.TestCase):
     def test_bad_theme(self):
         with self.assertRaises(ValueError):
             general_sink(theme="blue")
+
+
+class qa_view_model(gr_unittest.TestCase):
+    """Display state without any GUI."""
+
+    def test_events_and_state(self):
+        m = ViewModel(size=10, x_start=0.0, x_step=0.1, yunits="V")
+        events = []
+        m.subscribe(lambda e, d: events.append((e, d)))
+        m.set_marker(1, "h", 0.5, "Thresh")
+        m.move_marker(1, 0.25)
+        m.move_marker(1, 0.25)                 # no change -> no event
+        m.set_marker_visible(1, False)
+        m.set_ylabel("Power", "W")
+        m.set_status("RUN")
+        m.set_status("RUN")                    # no change -> no event
+        self.assertEqual(events, [("marker", 1), ("marker", 1), ("marker", 1),
+                                  ("labels", "y"), ("status", "RUN")])
+        self.assertEqual(m.marker(1), ("h", 0.25, "Thresh"))
+        self.assertFalse(m.marker_visible(1))
+        self.assertEqual(m.readout("m", 1), "Y = 250 mW")
+
+    def test_cursor_readouts_follow_frames(self):
+        m = ViewModel(size=100, x_step=0.1, trace_markers=[("x", 2.04, 0), ("peak", 0, 0)])
+        y = np.sin(np.linspace(0, np.pi, 100))
+        m.set_frame([y])
+        self.assertAlmostEqual(m.trace_marker(1)[0], 2.0)          # snapped read
+        self.assertAlmostEqual(m.trace_marker(2)[1], y.max())
+        m.move_trace_marker(1, 3.33)
+        self.assertAlmostEqual(m.trace_marker_state(1)["x"], 3.33)  # mid-drag
+        m.move_trace_marker(1, 3.33, snap=True)
+        self.assertAlmostEqual(m.trace_marker_state(1)["x"], 3.3)
+        m.set_trace_marker_visible(2, False)
+        self.assertIsNone(m.visible_delta())
+        self.assertIsNotNone(m.trace_marker_delta())
+        m.set_x_axis(10.0, 1.0)                                    # readouts recompute
+        self.assertAlmostEqual(m.trace_marker(2)[0], 10.0 + int(np.argmax(y)))
+
+    def test_formatting(self):
+        si_format = sys.modules[ViewModel.__module__].si_format
+        self.assertEqual(si_format(0.0005, "V"), "500 \u00b5V")
+        self.assertEqual(si_format(-200e3, "Hz"), "-200 kHz")
+        self.assertEqual(si_format(0, "Hz"), "0 Hz")
+        m = ViewModel(yunits="dB")
+        self.assertEqual(m.fmt("y", -0.005), "-0.005 dB")
+        self.assertEqual(m.fmt("y", None), "--")
+
+    def test_package_import_does_not_load_qt(self):
+        import subprocess
+        code = ("import sys; sys.path.insert(0, %r); import ui_general_sink as u; "
+                "u.general_sink; u.ViewModel; "
+                "print('PyQt5' in sys.modules, 'pyqtgraph' in sys.modules)"
+                % os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+        out = subprocess.run([sys.executable, "-c", code], capture_output=True,
+                             text=True, check=True).stdout.split()
+        self.assertEqual(out, ["False", "False"])
+
+
+class qa_shared_model(gr_unittest.TestCase):
+    """Two front ends on one ViewModel stay in sync (stand-in for Qt + web)."""
+
+    def test_two_views_sync(self):
+        m = ViewModel(size=50, x_step=1.0, yunits="V")
+        a, b = GeneralPlot(model=m), GeneralPlot(model=m)
+        a.set_marker(1, "h", 0.5, "Thresh")            # via view A's API
+        self.assertAlmostEqual(b.marker_line(1).value(), 0.5)
+        a.marker_line(1).setValue(0.3)                 # drag in view A
+        self.assertAlmostEqual(b.marker_line(1).value(), 0.3)
+        self.assertIn("300 mV", b.readout("m", 1))
+        b._rows[("m", 1)]["check"].setChecked(False)  # untick in view B
+        self.assertFalse(a.marker_line(1).isVisibleTo(a._plot.plotItem))
+        m.set_frame([np.arange(50.0)])
+        np.testing.assert_allclose(a._curves[0].yData, b._curves[0].yData)
+        m.set_ylabel("Current", "A")
+        self.assertIn("A", b._plot.getAxis("left").labelString())
+        b.set_values_on_plot(True)                     # per-view setting
+        self.assertNotIn("300", a.marker_line(1).label.format)
+        self.assertIn("300", b.marker_line(1).label.format)
+
+    def test_changes_from_another_thread(self):
+        import threading
+        sink = general_sink(size=20)
+        t = threading.Thread(target=lambda: (sink.set_marker(2, "v", 0.0, "Ev"),
+                                             sink.set_ylabel("Voltage", "V")))
+        t.start()
+        t.join()
+        self.assertEqual(sink.marker(2), ("v", 0.0, "Ev"))   # model updated at once
+        _app.processEvents()                                  # view catches up
+        self.assertIsNotNone(sink.view.marker_line(2))
+        self.assertIn("Voltage", sink.view._plot.getAxis("left").labelString())
 
 
 class qa_trace_processor(gr_unittest.TestCase):

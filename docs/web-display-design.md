@@ -1,6 +1,6 @@
 # Web display for General Sink: plan and design
 
-Status: agreed (2026-12-11); next step M0
+Status: agreed (2026-12-11); M0 done on `feature/web-display`, next step M1
 
 ## 1. Goal
 

@@ -206,11 +206,14 @@ All setters are thread-safe (they're queued onto the Qt GUI thread).
 
 ## Structure
 
-- `plot_widget.py`: **GeneralPlot**, a Qt widget with no GNU Radio dependency. It owns
-  the axes, labels, markers and cursors, and pulls frames (a list of y arrays, one per
-  curve) from a `source` callable. You can use it on its own in any PyQt app.
+- `plot_widget.py`: **GeneralPlot**, the Qt front end: draws a ViewModel and turns
+  drags, checkboxes and menus into ViewModel calls. No GNU Radio dependency; usable on
+  its own in any PyQt app. Importing the package does not load Qt.
 - `trigger.py`: **StreamTrigger** (level trigger with pre-trigger, frames that span
   work() calls) and the vector-mode trigger. Pure numpy.
+- `view_model.py`: **ViewModel**, all display state (X axis, labels, markers, cursors,
+  readouts, status, latest frame) with change events. Pure Python; every front end draws
+  from it, so they stay in sync.
 - `processing.py`: **TraceProcessor**, the Y transform and trace modes. Pure numpy, no Qt
   or GNU Radio.
 - `general_sink.py`: the GNU Radio block. It reads stream or vector input, runs it through

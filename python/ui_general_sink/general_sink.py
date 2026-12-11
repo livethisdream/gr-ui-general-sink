@@ -5,8 +5,9 @@
 QT GUI General Sink
 
 The GNU Radio side of gr-ui-general-sink: it turns input into frames of
-curves and hands them to a GeneralPlot widget (plot_widget.py), which owns
-the axes, labels and markers.
+curves and puts them in a ViewModel (view_model.py), which owns the display
+state (axes, labels, markers, cursors, readouts, status). Front ends draw the
+ViewModel: today the Qt widget GeneralPlot (plot_widget.py).
 
 Input modes
   stream : scalar samples; the plot shows the last `size` samples (scrolling)
@@ -35,7 +36,7 @@ import time
 import numpy as np
 from gnuradio import gr
 
-from .plot_widget import GeneralPlot
+from .view_model import ViewModel
 from .processing import TraceProcessor
 from .trigger import (StreamTrigger, vector_trigger_mask, TRIGGER_MODES,
                       SLOPES)
@@ -93,14 +94,19 @@ class general_sink(gr.sync_block):
         self._last_trig = None        # monotonic time of the last trigger
         self._triggers = 0            # trigger count since run/single
 
-        # ---- view (built in the GUI thread: top_block __init__) ----
+        # ---- display state, shared by every front end ----
         names = self._proc.curve_names(nconnections, self._complex)
-        self.view = GeneralPlot(
+        self.model = ViewModel(
             curve_names=names, size=self._size, x_start=x_start, x_step=x_step,
             name=name, xlabel=xlabel, xunits=xunits, ylabel=ylabel,
             yunits=yunits, ymin=ymin, ymax=ymax, autoscale=autoscale,
-            update_time=update_time, grid=grid, markers=markers,
-            trace_markers=trace_markers, source=self._pull, panel=panel,
+            update_time=update_time, markers=markers,
+            trace_markers=trace_markers)
+
+        # ---- Qt front end (built in the GUI thread: top_block __init__) ----
+        from .plot_widget import GeneralPlot      # Qt is only loaded here
+        self.view = GeneralPlot(
+            model=self.model, grid=grid, source=self._pull, panel=panel,
             panel_collapsed=panel_collapsed, theme=theme)
         self.widget = self.view   # what GRC places in the layout
 
@@ -216,7 +222,7 @@ class general_sink(gr.sync_block):
             text = "AUTO (untriggered)"
         else:
             text = f"TRIG'D ({self._triggers})" if self._triggers else "ARMED"
-        self.view.set_status(text)
+        self.model.set_status(text)
 
     # ------------------------------------------------------------ run control
     def run(self):
@@ -295,10 +301,10 @@ class general_sink(gr.sync_block):
         (trigger on, and Y is in input units)."""
         show = self._trig_mode != "free" and self._proc.transform in ("none", "mag")
         if not show:
-            self.view.remove_marker(TRIGGER_MARKER)
+            self.model.remove_marker(TRIGGER_MARKER)
             return
         arrow = "↑" if self._trig.slope == "rising" else "↓"
-        self.view.set_marker(TRIGGER_MARKER, "h", self._trig.level, "Trig " + arrow)
+        self.model.set_marker(TRIGGER_MARKER, "h", self._trig.level, "Trig " + arrow)
 
         def hook():                       # dragging the line moves the level
             line = self.view.marker_line(TRIGGER_MARKER)
@@ -340,28 +346,31 @@ class general_sink(gr.sync_block):
         return self._mode
 
 
-# The view API is exposed on the block so GRC callbacks and scripts can call
-# it directly (sink.set_xlabel(...), sink.trace_marker(1), ...).
-_FORWARD = (
+# The display API is exposed on the block so GRC callbacks and scripts can
+# call it directly (sink.set_xlabel(...), sink.trace_marker(1), ...).
+# Display state goes to the ViewModel; Qt-only settings go to the widget.
+_MODEL_API = (
     "set_xlabel", "set_ylabel", "xlabel", "ylabel", "set_y_axis",
     "set_update_time", "set_x_axis", "set_x_start", "set_x_step", "x_axis",
     "set_samp_rate", "curve_names",
     "set_marker", "remove_marker", "clear_markers", "marker",
     "set_trace_marker", "remove_trace_marker", "clear_trace_markers",
     "trace_marker", "trace_marker_delta",
-    "set_panel_collapsed", "panel_collapsed", "set_values_on_plot",
     "set_marker_visible", "set_trace_marker_visible", "marker_visible",
-    "trace_marker_visible", "readout", "theme",
+    "trace_marker_visible", "readout",
 )
+_VIEW_API = ("set_panel_collapsed", "panel_collapsed", "set_values_on_plot", "theme")
 
 
-def _forward(name):
+def _forward(target, name, doc_from):
     def method(self, *args, **kwargs):
-        return getattr(self.view, name)(*args, **kwargs)
+        return getattr(getattr(self, target), name)(*args, **kwargs)
     method.__name__ = name
-    method.__doc__ = getattr(GeneralPlot, name).__doc__
+    method.__doc__ = getattr(doc_from, name, None).__doc__ if doc_from else None
     return method
 
 
-for _name in _FORWARD:
-    setattr(general_sink, _name, _forward(_name))
+for _name in _MODEL_API:
+    setattr(general_sink, _name, _forward("model", _name, ViewModel))
+for _name in _VIEW_API:
+    setattr(general_sink, _name, _forward("view", _name, None))

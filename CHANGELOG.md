@@ -1,5 +1,17 @@
 # Changelog
 
+## Unreleased
+
+### Internal (web display, milestone M0)
+- New `ViewModel` (`view_model.py`): all display state (X axis, labels, markers,
+  cursors and their readouts, status, latest frame) in pure Python with change events.
+  Readout math (sampling, snapping, peak search, delta, SI formatting) moved here from
+  the Qt widget.
+- `GeneralPlot` now draws the ViewModel and sends user actions back to it; several
+  front ends can share one model and stay in sync.
+- Importing the package no longer loads Qt (needed for headless web-only flowgraphs).
+- No user-visible changes; 54 tests (6 new for the model, shared views and threading).
+
 ## v0.3.0 (2026-12-10)
 
 ### Look and feel
