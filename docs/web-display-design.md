@@ -1,6 +1,6 @@
 # Web display for General Sink: plan and design
 
-Status: agreed (2026-12-11); M0 and M1 done on `feature/web-display`, next step M2
+Status: agreed (2026-12-11); M0, M1 and M2 done on `feature/web-display`, next step M3
 
 ## 1. Goal
 
@@ -135,11 +135,19 @@ parsing).
 
 ### 3.2 Browser → server
 
-JSON commands that map 1:1 to the existing Python API:
-`run`, `single`, `stop`, `set_marker`, `set_marker_visible`,
-`set_trace_marker`, `set_trace_marker_visible`, `set_trigger`,
-`set_trace_mode`, `reset_trace`, `set_xlabel`, `set_ylabel`, `set_y_axis`,
-plus `view` (`{"width": px}`) so the server can decimate to the plot width.
+JSON commands, each checked on the server before it is applied:
+
+- ViewModel: `add_marker`, `set_marker`, `move_marker` (`final: true` on the
+  trigger line sets the trigger level), `remove_marker`, `clear_markers`,
+  `set_marker_visible`, `add_trace_marker`, `move_trace_marker` (`snap`),
+  `remove_trace_marker`, `clear_trace_markers`, `set_trace_marker_visible`,
+  `set_xlabel`, `set_ylabel`.
+- Block: `run`, `single`, `stop`, `trace_mode`, `avg_count`, `reset_trace`,
+  `trigger_mode`, `trigger_level`.
+- `view` (`{"width": px}`) so the server can decimate to the plot width.
+
+Block settings shown in the browser (trace mode, trigger mode...) live in the
+ViewModel as *settings* and arrive as `setting` messages.
 
 The server applies a command to the ViewModel, which broadcasts the resulting
 `state` to every viewer (including the sender). Two viewers dragging the same

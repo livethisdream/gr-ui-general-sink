@@ -63,7 +63,11 @@ Float or complex input (complex plots Re and Im), multiple inputs.
 - With Display = *Web browser* no Qt window is needed: set the flowgraph's *Generate
   Options* to *No GUI* to run it headless (e.g. on a Pi).
 - Needs `python3-aiohttp`, only when the web display is used.
-- Coming next: editing markers and cursors from the browser (they are shown read-only).
+- **Editing in the browser:** drag marker lines, cursors and the trigger line (mouse or
+  touch); tick a marker to show or hide it, × to remove it; **+ H / + V / + T / + Pk** add a
+  horizontal or vertical marker, a cursor or a peak cursor; double-click an axis to rename
+  it (`Label [units]`); the *Processing* section sets trace mode, averages and trigger mode.
+  Every change shows up at once in every other browser and in the Qt window.
 
 **Trigger and run control** (block's *Trigger* tab):
 

@@ -147,7 +147,7 @@ def readouts_json(model):
             "delta": delta_json(model)}
 
 
-def snapshot(model, sink_id, controls=True, theme="auto"):
+def snapshot(model, sink_id, controls=True, theme="auto", editable=True):
     """Everything a new browser needs to draw this sink ('hello' message)."""
     names = model.curve_names()
     x0, dx = model.x_axis()
@@ -164,7 +164,9 @@ def snapshot(model, sink_id, controls=True, theme="auto"):
         "tmarkers": [trace_marker_json(model, n) for n in model.trace_markers()],
         "delta": delta_json(model),
         "status": model.status(), "update_time": model.update_time(),
-        "controls": bool(controls), "theme": theme, "themes": theme_colors(),
+        "controls": bool(controls), "editable": bool(editable),
+        "settings": model.settings(),
+        "theme": theme, "themes": theme_colors(),
     }
 
 
@@ -192,4 +194,6 @@ def event_json(model, event, data):
         return {"type": "status", "status": data}
     if event == "period":
         return {"type": "period", "update_time": data}
+    if event == "setting":
+        return {"type": "setting", "key": data, "value": model.setting(data)}
     return None

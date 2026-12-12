@@ -22,6 +22,8 @@ sink uses the web display.
 
 import asyncio
 import json
+import logging
+import math
 import os
 import re
 import threading
@@ -36,7 +38,108 @@ except ImportError as e:                       # pragma: no cover
 from .web_protocol import encode_frame, event_json, readouts_json, snapshot
 
 STATIC_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "web")
-_COMMANDS = ("run", "single", "stop")
+log = logging.getLogger("gr-ui-general-sink.web")
+
+TRACE_MODES = ("clear", "average", "max_hold", "min_hold")
+TRIGGER_MODES = ("free", "auto", "normal")
+MAX_MARKER = 99          # markers 1..99 (0 is the trigger line)
+MAX_CURSOR = 9
+
+
+# ------------------------------------------------------------ input checks
+class _Bad(Exception):
+    pass
+
+
+def _num(msg, key):
+    v = msg.get(key)
+    if isinstance(v, bool) or not isinstance(v, (int, float)) or not math.isfinite(v):
+        raise _Bad(key)
+    return float(v)
+
+
+def _int(msg, key, lo, hi):
+    v = msg.get(key)
+    if isinstance(v, bool) or not isinstance(v, (int, float)) or v != int(v) or not lo <= v <= hi:
+        raise _Bad(key)
+    return int(v)
+
+
+def _choice(msg, key, options):
+    v = msg.get(key)
+    if v not in options:
+        raise _Bad(key)
+    return v
+
+
+def _text(msg, key, maxlen=80):
+    v = msg.get(key, "")
+    if not isinstance(v, str):
+        raise _Bad(key)
+    return v[:maxlen]
+
+
+def _flag(msg, key):
+    return bool(msg.get(key, False))
+
+
+def _model_commands(model, block):
+    """Commands a browser may send, as name -> handler(msg). Each handler
+    checks its arguments (raising _Bad) before touching the model or block."""
+    def trig_level(v):
+        if "trigger_level" in block:
+            block["trigger_level"](v)
+
+    def move_marker(m):
+        n = _int(m, "n", 0, MAX_MARKER)
+        v = _num(m, "value")
+        model.move_marker(n, v)
+        if n == 0 and _flag(m, "final"):        # the trigger line: set the level
+            trig_level(v)
+
+    def clear_markers(_m):
+        for n in model.markers():
+            if n != 0:                          # keep the trigger line
+                model.remove_marker(n)
+
+    return {
+        "add_marker": lambda m: model.set_marker(
+            model.free_marker(), _choice(m, "orient", ("h", "v")), _num(m, "value"),
+            _text(m, "text")),
+        "set_marker": lambda m: model.set_marker(
+            _int(m, "n", 1, MAX_MARKER), _choice(m, "orient", ("h", "v")),
+            _num(m, "value"), _text(m, "text")),
+        "move_marker": move_marker,
+        "remove_marker": lambda m: model.remove_marker(_int(m, "n", 1, MAX_MARKER)),
+        "clear_markers": clear_markers,
+        "set_marker_visible": lambda m: model.set_marker_visible(
+            _int(m, "n", 0, MAX_MARKER), _flag(m, "on")),
+        "add_trace_marker": lambda m: model.set_trace_marker(
+            model.free_trace_marker(), _choice(m, "mode", ("x", "peak")),
+            _num(m, "x"), _int(m, "trace", 0, 1023)),
+        "move_trace_marker": lambda m: model.move_trace_marker(
+            _int(m, "n", 1, MAX_CURSOR), _num(m, "x"), snap=_flag(m, "snap")),
+        "remove_trace_marker": lambda m: model.remove_trace_marker(_int(m, "n", 1, MAX_CURSOR)),
+        "clear_trace_markers": lambda m: model.clear_trace_markers(),
+        "set_trace_marker_visible": lambda m: model.set_trace_marker_visible(
+            _int(m, "n", 1, MAX_CURSOR), _flag(m, "on")),
+        "set_xlabel": lambda m: model.set_xlabel(_text(m, "text"), _text(m, "units", 20)),
+        "set_ylabel": lambda m: model.set_ylabel(_text(m, "text"), _text(m, "units", 20)),
+    }
+
+
+def _block_commands(block):
+    """Commands handled by the block (only those it offers)."""
+    table = {
+        "run": lambda f, m: f(), "single": lambda f, m: f(), "stop": lambda f, m: f(),
+        "reset_trace": lambda f, m: f(),
+        "trace_mode": lambda f, m: f(_choice(m, "value", TRACE_MODES)),
+        "trigger_mode": lambda f, m: f(_choice(m, "value", TRIGGER_MODES)),
+        "avg_count": lambda f, m: f(_int(m, "value", 1, 100000)),
+        "trigger_level": lambda f, m: f(_num(m, "value")),
+    }
+    return {name: (lambda m, h=h, f=block[name]: h(f, m))
+            for name, h in table.items() if name in block}
 
 
 def _slug(text):
@@ -73,6 +176,8 @@ class _Endpoint:
         self.commands = commands or {}
         self.theme = theme
         self.clients = set()
+        self.handlers = dict(_model_commands(model, self.commands))
+        self.handlers.update(_block_commands(self.commands))
         model.subscribe(self._on_model)
 
     # model listener: any thread -> server loop
@@ -215,7 +320,7 @@ class WebServer:
         ws = web.WebSocketResponse(heartbeat=20, max_msg_size=1 << 20)
         await ws.prepare(request)
         client = _Client(ws)
-        client.push_json(snapshot(ep.model, ep.id, controls=bool(ep.commands),
+        client.push_json(snapshot(ep.model, ep.id, controls="run" in ep.commands,
                                   theme=ep.theme))
         if ep.model.frame()[0] > 0:
             client.push_frame()
@@ -252,15 +357,28 @@ class WebServer:
             pass
 
     def _command(self, ep, client, text):
+        """One message from a browser. Unknown or malformed commands are
+        ignored; changes reach every viewer through the model's events."""
         try:
             msg = json.loads(text)
         except ValueError:
             return
+        if not isinstance(msg, dict):
+            return
         cmd = msg.get("cmd")
         if cmd == "view":
             w = msg.get("width")
-            client.width = int(w) if isinstance(w, (int, float)) and w > 0 else None
+            client.width = (int(w) if isinstance(w, (int, float)) and not isinstance(w, bool)
+                            and 0 < w < 100000 else None)
             client.last_seq = None           # resend at the new width
             client.push_frame()
-        elif cmd in _COMMANDS and cmd in ep.commands:
-            ep.commands[cmd]()
+            return
+        handler = ep.handlers.get(cmd)
+        if handler is None:
+            return
+        try:
+            handler(msg)
+        except _Bad as e:
+            log.debug("ignored %s: bad %s", cmd, e)
+        except Exception:                    # never let a command kill the socket
+            log.exception("command %s failed", cmd)

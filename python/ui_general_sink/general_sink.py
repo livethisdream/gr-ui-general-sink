@@ -112,8 +112,15 @@ class general_sink(gr.sync_block):
         self._web = (web_host, int(web_port)) if display in ("web", "both") else None
         self._web_server = None
         self._web_id = None
-        self._web_commands = ({"run": self.run, "single": self.single,
-                               "stop": self.stop_display} if run_controls else {})
+        # what a browser may do (the server validates the arguments)
+        self._web_commands = {
+            "trace_mode": self.set_trace_mode, "reset_trace": self.reset_trace,
+            "avg_count": self.set_avg_count, "trigger_mode": self.set_trigger_mode,
+            "trigger_level": self.set_trigger_level,
+        }
+        if run_controls:
+            self._web_commands.update(run=self.run, single=self.single,
+                                      stop=self.stop_display)
         self._theme = theme
         self._ticker = None
         self._ticker_stop = threading.Event()
@@ -140,6 +147,7 @@ class general_sink(gr.sync_block):
                 self.view.add_button("Stop", self.stop_display, "Freeze the display")
         self._trig_line = None
         self._sync_trigger_marker()
+        self._publish_settings()
         self._update_status()
 
     # ------------------------------------------------------------ input
@@ -336,6 +344,7 @@ class general_sink(gr.sync_block):
         if mode is not None and self.view is not None:
             self.view.call_in_gui(lambda m=mode: self._select_trig(m))
         self._sync_trigger_marker()
+        self._publish_settings()
         self._update_status()
 
     def set_trigger_mode(self, mode):
@@ -390,6 +399,7 @@ class general_sink(gr.sync_block):
             self._raw_new = True
         if self.view is not None:
             self.view.call_in_gui(lambda m=str(trace_mode): self._select_trace(m))
+        self._publish_settings()
 
     def trace_mode(self):
         return self._proc.trace_mode()
@@ -398,6 +408,7 @@ class general_sink(gr.sync_block):
         """Number of frames for 'average' mode."""
         with self._lock:
             self._proc.set_avg_count(n)
+        self._publish_settings()
 
     def avg_count(self):
         return self._proc.avg_count()
@@ -410,6 +421,17 @@ class general_sink(gr.sync_block):
 
     def transform(self):
         return self._proc.transform
+
+    def _publish_settings(self):
+        """Mirror block settings into the ViewModel so every front end
+        (e.g. the browser's dropdowns) shows them."""
+        t = self._trig
+        for key, value in (("mode", self._mode), ("transform", self._proc.transform),
+                           ("trace_mode", self._proc.trace_mode()),
+                           ("avg_count", self._proc.avg_count()),
+                           ("trigger_mode", self._trig_mode), ("trigger_slope", t.slope),
+                           ("trigger_level", t.level)):
+            self.model.set_setting(key, value)
 
     def mode(self):
         return self._mode

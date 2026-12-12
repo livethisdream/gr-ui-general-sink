@@ -538,6 +538,17 @@ class qa_web_server(gr_unittest.TestCase):
                     return d
 
     @staticmethod
+    async def wait_json(ws, typ, pred):
+        """Skip messages (e.g. echoes of our own edits) until one matches."""
+        import json
+        while True:
+            msg = await ws.receive()
+            if msg.type.name == "TEXT":
+                d = json.loads(msg.data)
+                if d["type"] == typ and pred(d):
+                    return d
+
+    @staticmethod
     async def next_frame(ws):
         while True:
             msg = await ws.receive()
@@ -548,8 +559,9 @@ class qa_web_server(gr_unittest.TestCase):
         import asyncio
         m = ViewModel(size=64, x_step=1.0, yunits="V", name="Scope")
         calls = []
-        sid = self.srv.register(m, "Scope", {"stop": lambda: (calls.append("stop"),
-                                                               m.set_status("STOPPED"))})
+        sid = self.srv.register(m, "Scope", {
+            "run": lambda: calls.append("run"), "single": lambda: calls.append("single"),
+            "stop": lambda: (calls.append("stop"), m.set_status("STOPPED"))})
         self.assertEqual(sid, "scope")
         self.assertEqual(self.srv.register(ViewModel(), "Scope"), "scope-2")   # unique ids
 
@@ -571,10 +583,112 @@ class qa_web_server(gr_unittest.TestCase):
             while not g["decimated"]:
                 g = self.wp.decode_frame(await self.next_frame(ws))
             self.assertEqual(len(g["curves"][0]), 20)
-            await ws.send_str('{"cmd": "run"}')                    # not offered: ignored
+            await ws.send_str('{"cmd": "trace_mode", "value": "average"}')   # not offered: ignored
             return True
         self.assertTrue(self.run_client(sid, script))
         self.assertEqual(calls, ["stop"])
+
+    def run_two(self, sink_id, script):
+        """Two browsers on the same sink."""
+        import asyncio
+        import aiohttp
+
+        async def main():
+            async with aiohttp.ClientSession() as http:
+                url = f"http://127.0.0.1:{self.srv.port}/ws/{sink_id}"
+                async with http.ws_connect(url) as a, http.ws_connect(url) as b:
+                    await self.next_json(a, "hello")
+                    await self.next_json(b, "hello")
+                    return await script(a, b)
+        return asyncio.run(asyncio.wait_for(main(), 10))
+
+    def test_edits_reach_every_viewer(self):
+        import json
+        m = ViewModel(size=100, x_step=0.1, yunits="V", trace_markers=[("x", 1.0, 0)])
+        m.set_frame([np.arange(100.0)])
+        sid = self.srv.register(m, "Edit")
+
+        async def script(a, b):
+            await a.send_str(json.dumps({"cmd": "add_marker", "orient": "h", "value": 0.5,
+                                         "text": "Thr"}))
+            mk = await self.next_json(b, "marker")             # B sees A's new marker
+            self.assertEqual((mk["n"], mk["marker"]["readout"]), (1, "Y = 500 mV"))
+            await b.send_str(json.dumps({"cmd": "move_marker", "n": 1, "value": 0.25}))
+            await self.wait_json(a, "marker", lambda d: d["marker"]["value"] == 0.25)
+            await a.send_str(json.dumps({"cmd": "set_marker_visible", "n": 1, "on": False}))
+            await self.wait_json(b, "marker", lambda d: not d["marker"]["visible"])
+            await b.send_str(json.dumps({"cmd": "move_trace_marker", "n": 1, "x": 3.33,
+                                         "snap": True}))
+            t = await self.wait_json(a, "tmarker", lambda d: d["n"] == 1)
+            self.assertAlmostEqual(t["tmarker"]["x"], 3.3)       # snapped to a sample
+            self.assertAlmostEqual(t["tmarker"]["xy"][1], 33.0)
+            await a.send_str(json.dumps({"cmd": "set_ylabel", "text": "Current", "units": "A"}))
+            lab = await self.wait_json(b, "labels", lambda d: True)
+            self.assertEqual(lab["labels"]["y"], {"text": "Current", "units": "A"})
+            await a.send_str(json.dumps({"cmd": "add_trace_marker", "mode": "peak", "x": 0,
+                                         "trace": 0}))
+            await self.wait_json(b, "tmarker", lambda d: d["n"] == 2)
+            await b.send_str(json.dumps({"cmd": "remove_marker", "n": 1}))
+            await self.wait_json(a, "marker", lambda d: d["marker"] is None)
+            return True
+        self.assertTrue(self.run_two(sid, script))
+        self.assertIsNone(m.marker(1))
+        self.assertEqual(m.ylabel(), ("Current", "A"))
+        self.assertEqual(m.trace_markers(), [1, 2])
+
+    def test_bad_commands_are_ignored(self):
+        import json
+        m = ViewModel(size=10, markers=[("h", 0.5, "keep")])
+        sid = self.srv.register(m, "Bad")
+        bad = [
+            "not json", "[1, 2]", json.dumps({"cmd": "nope"}),
+            json.dumps({"cmd": "move_marker", "n": 1, "value": "1e400"}),
+            json.dumps({"cmd": "move_marker", "n": 1, "value": None}),
+            json.dumps({"cmd": "move_marker", "n": 1, "value": True}),
+            json.dumps({"cmd": "move_marker", "n": 500, "value": 1}),
+            json.dumps({"cmd": "move_marker", "n": 1.5, "value": 1}),
+            json.dumps({"cmd": "add_marker", "orient": "diag", "value": 1}),
+            json.dumps({"cmd": "remove_marker", "n": 0}),        # trigger line can't be removed
+            json.dumps({"cmd": "set_xlabel", "text": 42}),
+            json.dumps({"cmd": "view", "width": -5}),
+        ]
+        huge = json.dumps({"cmd": "set_ylabel", "text": "x" * 5000, "units": "u" * 500})
+
+        async def script(a, b):
+            for msg in bad:
+                await a.send_str(msg)
+            await a.send_str(huge)                               # accepted, but truncated
+            lab = await self.next_json(b, "labels")
+            self.assertEqual((len(lab["labels"]["y"]["text"]), len(lab["labels"]["y"]["units"])),
+                             (80, 20))
+            return True
+        self.assertTrue(self.run_two(sid, script))
+        self.assertEqual(m.marker(1), ("h", 0.5, "keep"))         # untouched
+
+    def test_trigger_line_drag_sets_level_and_settings_sync(self):
+        import json
+        levels, modes = [], []
+        m = ViewModel(size=10)
+        m.set_marker(0, "h", 0.5, "Trig")
+        m.set_setting("trace_mode", "clear")
+        sid = self.srv.register(m, "Trig", {
+            "trigger_level": levels.append,
+            "trace_mode": lambda v: (modes.append(v), m.set_setting("trace_mode", v))})
+
+        async def script(a, b):
+            await a.send_str(json.dumps({"cmd": "move_marker", "n": 0, "value": 0.7}))
+            await self.wait_json(b, "marker", lambda d: d["marker"]["value"] == 0.7)
+            await a.send_str(json.dumps({"cmd": "move_marker", "n": 0, "value": 0.8,
+                                         "final": True}))
+            await self.wait_json(b, "marker", lambda d: d["marker"]["value"] == 0.8)
+            await a.send_str(json.dumps({"cmd": "trace_mode", "value": "max_hold"}))
+            st = await self.wait_json(b, "setting", lambda d: True)
+            self.assertEqual((st["key"], st["value"]), ("trace_mode", "max_hold"))
+            await a.send_str(json.dumps({"cmd": "trace_mode", "value": "bogus"}))
+            return True
+        self.assertTrue(self.run_two(sid, script))
+        self.assertEqual(levels, [0.8])                           # only the drag's end
+        self.assertEqual(modes, ["max_hold"])
 
     def test_http_endpoints(self):
         import urllib.request, urllib.error, json
@@ -624,6 +738,45 @@ class qa_web_block(gr_unittest.TestCase):
         finally:
             self.assertTrue(sink.stop())
         self.assertIsNone(sink.web_url())
+
+    def test_web_edits_reach_qt_window_and_block(self):
+        """Display = Both: a browser edit shows in the Qt window; browser
+        trace/trigger changes reach the block and its settings."""
+        if _web_modules() is None:
+            self.skipTest("aiohttp not installed")
+        import asyncio, json
+        import aiohttp
+        _wp, wsmod = _web_modules()
+        sink = general_sink(size=32, name="Both", display="both", web_port=0,
+                            trigger_mode="normal", trigger_level=0.3)
+        sink.start()
+        try:
+            port = sink._web_server.port
+
+            async def main():
+                async with aiohttp.ClientSession() as http:
+                    async with http.ws_connect(f"http://127.0.0.1:{port}/ws/both") as ws:
+                        hello = await qa_web_server.next_json(ws, "hello")
+                        self.assertEqual(hello["settings"]["trigger_mode"], "normal")
+                        await ws.send_str(json.dumps({"cmd": "add_marker", "orient": "v",
+                                                      "value": 0.0, "text": "Ev"}))
+                        await ws.send_str(json.dumps({"cmd": "trace_mode", "value": "max_hold"}))
+                        await ws.send_str(json.dumps({"cmd": "move_marker", "n": 0,
+                                                      "value": 0.6, "final": True}))
+                        await qa_web_server.next_json(ws, "setting")
+                        for _ in range(50):
+                            if abs(sink.trigger()[2] - 0.6) < 1e-9:
+                                break
+                            await asyncio.sleep(0.02)
+            asyncio.run(asyncio.wait_for(main(), 10))
+            _app.processEvents()
+            self.assertEqual(sink.marker(1), ("v", 0.0, "Ev"))
+            self.assertIsNotNone(sink.view.marker_line(1))       # drawn in the Qt window
+            self.assertEqual(sink.trace_mode(), "max_hold")
+            self.assertAlmostEqual(sink.trigger()[2], 0.6)       # trigger line drag
+            self.assertEqual(sink.model.setting("trigger_level"), 0.6)
+        finally:
+            sink.stop()
 
     def test_flowgraph_shutdown_does_not_freeze_display(self):
         tb = gr.top_block()

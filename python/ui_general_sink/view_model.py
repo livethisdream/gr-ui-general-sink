@@ -23,7 +23,7 @@ end must hand the event over to its own thread.
 Events (name, data):
   "labels"  axis 'x' | 'y'      "xaxis"   None      "yrange"  None
   "marker"  n                   "tmarker" n         "frame"   seq
-  "status"  text                "period"  seconds
+  "status"  text                "period"  seconds   "setting" key
 """
 
 import math
@@ -80,6 +80,7 @@ class ViewModel:
         self._markers = {}     # n -> {"orient", "value", "text", "visible"}
         self._tmarkers = {}    # n -> {"mode", "x", "trace", "visible", "xy"}
         self._status = ""
+        self._settings = {}    # block settings shown by front ends (trace/trigger mode)
         # markers: sequence of (orient, value[, text]); index i -> marker i+1
         for n, m in enumerate(markers or (), start=1):
             if m:
@@ -446,3 +447,18 @@ class ViewModel:
 
     def status(self):
         return self._status
+
+    # ------------------------------------------------------------ settings
+    def set_setting(self, key, value):
+        """A block setting that front ends display (e.g. 'trace_mode')."""
+        with self._lock:
+            if self._settings.get(key) == value:
+                return
+            self._settings[key] = value
+        self._emit("setting", key)
+
+    def setting(self, key, default=None):
+        return self._settings.get(key, default)
+
+    def settings(self):
+        return dict(self._settings)

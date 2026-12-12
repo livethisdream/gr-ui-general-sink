@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+### Web display: editing (milestone M2)
+- Drag markers, cursors and the trigger line in the browser (mouse or touch); dragging the
+  trigger line sets the trigger level. Cursors snap to a sample when released.
+- Panel: show/hide checkbox and remove button per marker and cursor; + H / + V / + T / + Pk
+  / Clear buttons; *Processing* section with trace mode, averages and trigger mode.
+- Double-click an axis to rename it (`Label [units]`).
+- Every edit goes through the shared ViewModel, so all browsers and the Qt window update
+  together. Browser input is checked on the server (finite numbers, index ranges, fixed
+  option lists, text length) and anything else is ignored.
+- Fixed: on-plot labels were drawn right-aligned (uPlot leaves that canvas setting), so
+  they sat on the wrong side of their lines.
+
 ### Web display (milestone M1)
 - New *Display* option: Qt window, Web browser, or Both. The web view shows the plot,
   markers, cursors, side panel readouts and Run / Single / Stop, from the same state as

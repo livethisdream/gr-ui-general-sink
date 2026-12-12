@@ -1,11 +1,17 @@
 // Copyright 2026 Neil Rogers. SPDX-License-Identifier: GPL-3.0-or-later
 // General Sink web front end: one card per sink, each with its own WebSocket.
 // All display state comes from the server's ViewModel (see web_protocol.py);
-// this page only draws it and sends commands back.
+// this page draws it and sends edits back as commands. The server applies a
+// command to the ViewModel, which notifies every viewer (including this one),
+// so all browsers and the Qt window stay in sync.
 "use strict";
 
 const PREFIX = ["y", "z", "a", "f", "p", "n", "µ", "m", "", "k", "M", "G", "T", "P", "E", "Z", "Y"];
 const darkQuery = window.matchMedia("(prefers-color-scheme: dark)");
+const HIT_PX = 7;                     // how close a pointer must be to grab a line
+const TRACE_MODES = [["clear", "Clear/write"], ["average", "Average"],
+                     ["max_hold", "Max hold"], ["min_hold", "Min hold"]];
+const TRIGGER_MODES = [["free", "Free run"], ["auto", "Auto"], ["normal", "Normal"]];
 
 function siOk(units) {
   const u = (units || "").trim().toLowerCase();
@@ -27,11 +33,35 @@ function axisLabel(lbl, sc) {
   return siOk(units) ? `${text} (${sc.p}${units})` : `${text} (${units})`;
 }
 
+// Same formatting as the server (view_model.si_format / fmt), for values
+// shown while a line is being dragged, before the server's readout arrives.
+function fmtValue(v, units) {
+  if (v == null || !isFinite(v)) return "--";
+  if (siOk(units)) {
+    let m = v === 0 ? 0 : Math.floor(Math.log(Math.abs(v)) / Math.log(1000));
+    m = Math.max(-8, Math.min(8, m));
+    const s = Number((v / Math.pow(1000, m)).toPrecision(3));
+    return `${s} ${PREFIX[m + 8]}${units}`;
+  }
+  return `${Number(v.toPrecision(4))} ${units || ""}`.trim();
+}
+
 function el(tag, cls, text) {
   const e = document.createElement(tag);
   if (cls) e.className = cls;
   if (text != null) e.textContent = text;
   return e;
+}
+
+function select(options, onChange) {
+  const s = el("select");
+  for (const [v, label] of options) {
+    const o = el("option", null, label);
+    o.value = v;
+    s.append(o);
+  }
+  s.onchange = () => onChange(s.value);
+  return s;
 }
 
 class SinkView {
@@ -41,6 +71,8 @@ class SinkView {
     this.inline = false;           // "Values on plot" (this browser only)
     this.ws = null;
     this.u = null;
+    this.drag = null;              // line being dragged: {kind, n, orient, value}
+    this.rows = new Map();         // "m1" / "t2" -> row elements
     this.buildDom(parent);
     this.connect();
   }
@@ -64,40 +96,124 @@ class SinkView {
     };
 
     const panel = this.panel = el("aside", "panel");
+
+    // run control
     this.runBox = el("fieldset");
     this.runBox.append(el("legend", null, "Run control"));
     this.statusEl = el("div", "status");
-    this.buttons = el("div", "buttons");
+    const buttons = el("div", "buttons");
     for (const [cmd, label, tip] of [["run", "Run", "Continuous update"],
                                      ["single", "Single", "Capture one frame (next trigger), then stop"],
                                      ["stop", "Stop", "Freeze the display"]]) {
       const b = el("button", null, label);
       b.title = tip;
       b.onclick = () => this.send({ cmd });
-      this.buttons.append(b);
+      buttons.append(b);
     }
-    this.runBox.append(this.statusEl, this.buttons);
+    this.runBox.append(this.statusEl, buttons);
 
-    const mk = el("fieldset");
+    // markers: rows (updated in place), add buttons, values-on-plot
+    const mk = this.mkBox = el("fieldset");
     mk.append(el("legend", null, "Markers"));
     this.rowsEl = el("div");
     this.noneEl = el("div", "none", "none");
+    this.addBar = el("div", "addbar");
+    for (const [label, tip, fn] of [
+      ["+ H", "Add a horizontal marker (a Y value)", () => this.addMarker("h")],
+      ["+ V", "Add a vertical marker (an X value)", () => this.addMarker("v")],
+      ["+ T", "Add a trace cursor", () => this.addCursor("x")],
+      ["+ Pk", "Add a peak cursor", () => this.addCursor("peak")],
+      ["Clear", "Remove all markers and cursors", () => {
+        this.send({ cmd: "clear_markers" });
+        this.send({ cmd: "clear_trace_markers" });
+      }]]) {
+      const b = el("button", null, label);
+      b.title = tip;
+      b.onclick = fn;
+      this.addBar.append(b);
+    }
     const tog = el("label", "inline-toggle");
     const cb = el("input");
     cb.type = "checkbox";
     cb.onchange = () => { this.inline = cb.checked; this.redraw(); };
     tog.append(cb, document.createTextNode("Values on plot"));
-    mk.append(this.rowsEl, this.noneEl, tog);
+    mk.append(this.rowsEl, this.noneEl, this.addBar, tog);
 
+    // T2 - T1
     this.deltaBox = el("fieldset");
     this.deltaBox.append(el("legend", null, "T2 − T1"));
     this.deltaEl = el("div", "delta");
     this.deltaBox.append(this.deltaEl);
     this.deltaBox.hidden = true;
 
-    panel.append(this.runBox, mk, this.deltaBox);
+    // processing and trigger settings
+    const pr = this.procBox = el("fieldset", "settings");
+    pr.append(el("legend", null, "Processing"));
+    this.traceSel = select(TRACE_MODES, (v) => this.send({ cmd: "trace_mode", value: v }));
+    this.avgIn = el("input");
+    this.avgIn.type = "number";
+    this.avgIn.min = 1;
+    this.avgIn.title = "Number of frames to average";
+    this.avgIn.onchange = () => {
+      const v = Math.round(Number(this.avgIn.value));
+      if (v >= 1) this.send({ cmd: "avg_count", value: v });
+    };
+    this.avgRow = el("label", "setting", "Averages");
+    this.avgRow.append(this.avgIn);
+    const reset = el("button", null, "Reset trace");
+    reset.onclick = () => this.send({ cmd: "reset_trace" });
+    this.trigSel = select(TRIGGER_MODES, (v) => this.send({ cmd: "trigger_mode", value: v }));
+    const tr = el("label", "setting", "Trace");
+    tr.append(this.traceSel);
+    const tg = el("label", "setting", "Trigger");
+    tg.append(this.trigSel);
+    pr.append(tr, this.avgRow, tg, reset);
+
+    panel.append(this.runBox, mk, this.deltaBox, pr);
     card.append(col, fold, panel);
     parent.append(card);
+
+    this.dialog = this.buildLabelDialog();
+    card.append(this.dialog);
+  }
+
+  // small dialog for editing an axis label ("Label [units]")
+  buildLabelDialog() {
+    const d = el("dialog", "label-dialog");
+    const form = el("form");
+    form.method = "dialog";
+    this.dlgTitle = el("div", "dlg-title");
+    this.dlgInput = el("input");
+    this.dlgInput.type = "text";
+    this.dlgInput.maxLength = 100;
+    const hint = el("div", "dlg-hint", "Use “Label [units]” to set units, e.g. Voltage [mV]");
+    const row = el("div", "dlg-buttons");
+    const ok = el("button", null, "OK");
+    ok.value = "ok";
+    const cancel = el("button", null, "Cancel");
+    cancel.value = "cancel";
+    row.append(cancel, ok);
+    form.append(this.dlgTitle, this.dlgInput, hint, row);
+    d.append(form);
+    d.addEventListener("close", () => {
+      if (d.returnValue !== "ok" || !this.dlgAxis) return;
+      const raw = this.dlgInput.value.trim();
+      const m = raw.match(/^(.*?)\s*\[(.*)\]\s*$/);
+      const text = m ? m[1] : raw, units = m ? m[2] : "";
+      this.send({ cmd: this.dlgAxis === "x" ? "set_xlabel" : "set_ylabel", text, units });
+    });
+    return d;
+  }
+
+  editLabel(axis) {
+    if (!this.S || !this.S.editable) return;
+    const { text, units } = this.S.labels[axis];
+    this.dlgAxis = axis;
+    this.dlgTitle.textContent = `${axis.toUpperCase()} axis label`;
+    this.dlgInput.value = units ? `${text} [${units}]` : text;
+    this.dialog.returnValue = "";
+    this.dialog.showModal();
+    this.dlgInput.select();
   }
 
   // ---------------------------------------------------------------- socket
@@ -161,7 +277,11 @@ class SinkView {
       case "status":
         S.status = m.status;
         break;
+      case "setting":
+        S.settings[m.key] = m.value;
+        break;
     }
+    this.keepDrag();
     this.renderPanel();
     this.redraw();
   }
@@ -170,19 +290,34 @@ class SinkView {
     this.S = Object.assign({}, m, {
       markers: new Map(m.markers.map((x) => [x.n, x])),
       tmarkers: new Map(m.tmarkers.map((t) => [t.n, t])),
+      settings: m.settings || {},
     });
+    this.drag = null;
     this.titleEl.textContent = m.name || "";
     this.titleEl.hidden = !m.name;
     this.runBox.hidden = !m.controls;
+    this.card.classList.toggle("readonly", !m.editable);
     this.applyTheme();
     this.makePlot();
     this.renderPanel();
   }
 
+  // While a line is dragged, the server echoes slightly older positions;
+  // keep the local position until the drag ends.
+  keepDrag() {
+    const d = this.drag;
+    if (!d) return;
+    if (d.kind === "m") {
+      const m = this.S.markers.get(d.n);
+      if (m) { m.value = d.value; m.value_text = fmtValue(d.value, this.S.labels[d.orient === "h" ? "y" : "x"].units); }
+    } else {
+      const c = this.S.tmarkers.get(d.n);
+      if (c) c.x = d.value;
+    }
+  }
+
   applyTheme() {
     const dark = this.theme() === "dark";
-    this.card.classList.toggle("dark-card", dark);
-    // the page follows the first sink's theme
     if (this === views[0]) document.body.classList.toggle("dark", dark);
     const th = this.S.themes[this.theme()];
     this.card.style.background = th.bg;
@@ -240,6 +375,7 @@ class SinkView {
     };
     const empty = [new Float64Array(0)].concat(S.curves.map(() => new Float32Array(0)));
     this.u = new uPlot(opts, this.data || empty, this.plotEl);
+    this.attachEditing();
     this.resetZoom();
     if (!this.ro) {
       this.ro = new ResizeObserver(() => this.resize());
@@ -309,6 +445,106 @@ class SinkView {
 
   redraw() { if (this.u) this.u.redraw(false); }
 
+  // ---------------------------------------------------------------- editing
+  attachEditing() {
+    const u = this.u, over = u.over;
+    // capture phase + preventDefault: a grabbed line is dragged instead of
+    // starting uPlot's drag-zoom (also blocks the mouse events that follow)
+    over.addEventListener("pointerdown", (e) => this.onPointerDown(e), true);
+    over.addEventListener("pointermove", (e) => this.onPointerMove(e));
+    over.addEventListener("pointerup", (e) => this.onPointerUp(e));
+    over.addEventListener("pointercancel", (e) => this.onPointerUp(e));
+    // double-click an axis (outside the plot area) to rename it
+    u.root.addEventListener("dblclick", (e) => {
+      const r = over.getBoundingClientRect();
+      if (e.clientY > r.bottom) this.editLabel("x");
+      else if (e.clientX < r.left) this.editLabel("y");
+    });
+  }
+
+  local(e) {
+    const r = this.u.over.getBoundingClientRect();
+    return [e.clientX - r.left, e.clientY - r.top];
+  }
+
+  hitTest(px, py) {
+    const S = this.S, u = this.u;
+    let best = null, bestD = HIT_PX;
+    for (const m of S.markers.values()) {
+      if (!m.visible) continue;
+      const d = m.orient === "h" ? Math.abs(py - u.valToPos(m.value, "y"))
+                                 : Math.abs(px - u.valToPos(m.value, "x"));
+      if (d < bestD) { bestD = d; best = { kind: "m", n: m.n, orient: m.orient }; }
+    }
+    for (const c of S.tmarkers.values()) {
+      if (!c.visible || c.mode !== "x") continue;
+      const d = Math.abs(px - u.valToPos(c.x, "x"));
+      if (d < bestD) { bestD = d; best = { kind: "t", n: c.n, orient: "v" }; }
+    }
+    return best;
+  }
+
+  onPointerDown(e) {
+    if (!this.S || !this.S.editable || e.button > 0) return;
+    const [px, py] = this.local(e);
+    const hit = this.hitTest(px, py);
+    if (!hit) return;
+    e.preventDefault();
+    e.stopPropagation();
+    this.u.over.setPointerCapture(e.pointerId);
+    this.drag = Object.assign(hit, { pointer: e.pointerId, value: null, pending: false });
+    this.onPointerMove(e);
+  }
+
+  onPointerMove(e) {
+    const [px, py] = this.local(e);
+    const d = this.drag;
+    if (!d) {                                   // hover: show what can be grabbed
+      const hit = this.S && this.S.editable && this.u ? this.hitTest(px, py) : null;
+      this.u.over.style.cursor = hit ? (hit.orient === "h" ? "ns-resize" : "ew-resize") : "";
+      return;
+    }
+    if (e.pointerId !== d.pointer) return;
+    d.value = d.orient === "h" ? this.u.posToVal(py, "y") : this.u.posToVal(px, "x");
+    this.keepDrag();
+    this.redraw();
+    this.renderPanel();
+    if (!d.pending) {                           // at most one move per animation frame
+      d.pending = true;
+      requestAnimationFrame(() => {
+        d.pending = false;
+        if (this.drag === d) this.sendMove(d, false);
+      });
+    }
+  }
+
+  onPointerUp(e) {
+    const d = this.drag;
+    if (!d || e.pointerId !== d.pointer) return;
+    this.drag = null;
+    if (d.value != null) this.sendMove(d, true);
+    try { this.u.over.releasePointerCapture(e.pointerId); } catch (_) { /* already released */ }
+  }
+
+  sendMove(d, final) {
+    if (d.kind === "m") this.send({ cmd: "move_marker", n: d.n, value: d.value, final });
+    else this.send({ cmd: "move_trace_marker", n: d.n, x: d.value, snap: final });
+  }
+
+  center(axis) {
+    const sc = this.u && this.u.scales[axis];
+    if (!sc || sc.min == null) return 0;
+    return (sc.min + sc.max) / 2;
+  }
+
+  addMarker(orient) {
+    this.send({ cmd: "add_marker", orient, value: this.center(orient === "h" ? "y" : "x"), text: "" });
+  }
+
+  addCursor(mode) {
+    this.send({ cmd: "add_trace_marker", mode, x: this.center("x"), trace: 0 });
+  }
+
   // markers, cursors and legend, drawn on the plot canvas
   drawOverlays(u) {
     const S = this.S, t = this.theme(), th = S.themes[t];
@@ -319,6 +555,7 @@ class SinkView {
     ctx.rect(left, top, width, height);
     ctx.clip();
     ctx.font = `${13 * r}px system-ui, sans-serif`;
+    ctx.textAlign = "left";          // uPlot leaves "right" from its axis numbers
     ctx.textBaseline = "bottom";
 
     const label = (text, x, y, color, anchor) => {
@@ -332,13 +569,14 @@ class SinkView {
       ctx.fillStyle = color;
       ctx.fillText(text, bx + pad, by + h - 2 * r);
     };
+    const dragged = (kind, n) => this.drag && this.drag.kind === kind && this.drag.n === n;
 
     for (const m of S.markers.values()) {
       if (!m.visible) continue;
       const color = m.color[t];
-      const text = this.inline ? `${m.tag}: ${m.value_text}` : m.tag;
+      const text = this.inline || dragged("m", m.n) ? `${m.tag}: ${m.value_text}` : m.tag;
       ctx.strokeStyle = color;
-      ctx.lineWidth = 2 * r;
+      ctx.lineWidth = (dragged("m", m.n) ? 3 : 2) * r;
       ctx.setLineDash([2 * r, 3 * r]);
       ctx.beginPath();
       if (m.orient === "h") {
@@ -356,13 +594,14 @@ class SinkView {
       if (!c.visible) continue;
       const color = c.color[t];
       const [xv, yv] = c.xy;
-      const x = u.valToPos(xv != null ? xv : c.x, "x", true);
+      const lineX = dragged("t", c.n) ? c.x : (xv != null ? xv : c.x);
+      const x = u.valToPos(lineX, "x", true);
       ctx.strokeStyle = color;
-      ctx.lineWidth = 1 * r;
+      ctx.lineWidth = (dragged("t", c.n) ? 2 : 1) * r;
       ctx.setLineDash([4 * r, 3 * r]);
       ctx.beginPath(); ctx.moveTo(x, top); ctx.lineTo(x, top + height); ctx.stroke();
       ctx.setLineDash([]);
-      if (yv != null) {
+      if (yv != null && !dragged("t", c.n)) {
         const y = u.valToPos(yv, "y", true), d = 5.5 * r;
         ctx.beginPath();
         ctx.moveTo(x, y - d); ctx.lineTo(x + d, y); ctx.lineTo(x, y + d); ctx.lineTo(x - d, y);
@@ -394,6 +633,8 @@ class SinkView {
   }
 
   // ---------------------------------------------------------------- panel
+  // Rows are kept and updated in place (not rebuilt), so clicks on their
+  // checkboxes and buttons are never lost to the 10/s readout updates.
   renderPanel() {
     const S = this.S, t = this.theme(), th = S.themes[t];
     const st = S.status || "";
@@ -401,27 +642,79 @@ class SinkView {
     this.statusEl.style.color = st.startsWith("STOP") ? th.status.stop
       : (st.startsWith("RUN") || st.startsWith("TRIG")) ? th.status.ok : th.status.wait;
 
-    this.rowsEl.textContent = "";
-    const rows = [...[...S.markers.values()].sort((a, b) => a.n - b.n).map((m) => ({
-      title: m.title, value: m.readout, color: m.color[t], visible: m.visible })),
-                  ...[...S.tmarkers.values()].sort((a, b) => a.n - b.n).map((c) => ({
-      title: c.tag, value: c.readout, color: c.color[t], visible: c.visible }))];
-    for (const r of rows) {
-      const row = el("div", "row");
-      const lab = el("label");
-      lab.style.color = r.color;
-      const sw = el("span", "swatch" + (r.visible ? "" : " off"));
-      sw.style.borderColor = r.color;
-      sw.style.background = r.color;
-      lab.append(sw, document.createTextNode(r.title));
-      row.append(lab, el("div", "value", r.value));
-      this.rowsEl.append(row);
+    const want = [
+      ...[...S.markers.values()].sort((a, b) => a.n - b.n).map((m) => ({
+        key: "m" + m.n, kind: "m", n: m.n, title: m.title, color: m.color[t], visible: m.visible,
+        value: this.drag && this.drag.kind === "m" && this.drag.n === m.n
+          ? `${m.orient === "h" ? "Y" : "X"} = ${m.value_text}` : m.readout,
+        removable: m.n !== 0 })),
+      ...[...S.tmarkers.values()].sort((a, b) => a.n - b.n).map((c) => ({
+        key: "t" + c.n, kind: "t", n: c.n, title: c.tag, color: c.color[t], visible: c.visible,
+        value: c.readout, removable: true }))];
+    const keys = new Set(want.map((r) => r.key));
+    for (const [k, row] of this.rows) if (!keys.has(k)) { row.el.remove(); this.rows.delete(k); }
+    let prev = null;
+    for (const r of want) {
+      let row = this.rows.get(r.key);
+      if (!row) row = this.makeRow(r);
+      if (row.titleEl.textContent !== r.title) row.titleEl.textContent = r.title;
+      if (row.valueEl.textContent !== r.value) row.valueEl.textContent = r.value;
+      if (row.color !== r.color) {
+        row.color = r.color;
+        row.label.style.color = r.color;
+        row.cb.style.accentColor = r.color;
+      }
+      if (row.cb.checked !== r.visible) row.cb.checked = r.visible;
+      row.cb.disabled = !S.editable;
+      row.del.hidden = !r.removable || !S.editable;
+      // keep sorted order without touching rows that are already in place
+      const next = prev ? prev.nextSibling : this.rowsEl.firstChild;
+      if (next !== row.el) this.rowsEl.insertBefore(row.el, next);
+      prev = row.el;
     }
-    this.noneEl.hidden = rows.length > 0;
+    this.noneEl.hidden = want.length > 0;
+    this.addBar.hidden = !S.editable;
 
     const d = S.delta;
     this.deltaBox.hidden = !d;
-    if (d) this.deltaEl.textContent = `ΔX = ${d.dx_text}\nΔY = ${d.dy_text}`;
+    if (d) {
+      const txt = `ΔX = ${d.dx_text}\nΔY = ${d.dy_text}`;
+      if (this.deltaEl.textContent !== txt) this.deltaEl.textContent = txt;
+    }
+
+    // processing / trigger settings (don't fight a control being used)
+    const se = S.settings || {};
+    this.procBox.hidden = !S.editable || !("trace_mode" in se);
+    const setSel = (sel, v) => {
+      if (v != null && document.activeElement !== sel && sel.value !== String(v)) sel.value = v;
+    };
+    setSel(this.traceSel, se.trace_mode);
+    setSel(this.trigSel, se.trigger_mode);
+    this.avgRow.hidden = se.trace_mode !== "average";
+    if (document.activeElement !== this.avgIn && se.avg_count != null) this.avgIn.value = se.avg_count;
+  }
+
+  makeRow(r) {
+    const rowEl = el("div", "row");
+    const head = el("div", "row-head");
+    const label = el("label");
+    const cb = el("input");
+    cb.type = "checkbox";
+    cb.onchange = () => this.send(r.kind === "m"
+      ? { cmd: "set_marker_visible", n: r.n, on: cb.checked }
+      : { cmd: "set_trace_marker_visible", n: r.n, on: cb.checked });
+    const titleEl = el("span");
+    label.append(cb, titleEl);
+    const del = el("button", "del", "×");
+    del.title = "Remove";
+    del.onclick = () => this.send(r.kind === "m"
+      ? { cmd: "remove_marker", n: r.n } : { cmd: "remove_trace_marker", n: r.n });
+    head.append(label, del);
+    const valueEl = el("div", "value");
+    rowEl.append(head, valueEl);
+    const row = { el: rowEl, label, cb, titleEl, valueEl, del, color: null };
+    this.rows.set(r.key, row);
+    return row;
   }
 }
 

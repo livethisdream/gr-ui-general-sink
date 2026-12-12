@@ -9,6 +9,7 @@ body.dark {
   --border: #333; --button: #2a2a2a; --button-hover: #3a3a3a;
 }
 * { box-sizing: border-box; }
+[hidden] { display: none !important; }   /* beats display: flex on .setting etc. */
 body { margin: 0; background: var(--page); color: var(--text); }
 #topbar { display: flex; gap: 12px; align-items: baseline; padding: 8px 14px; }
 #topbar .brand { font-weight: 700; }
@@ -43,10 +44,37 @@ body.single .sink { height: calc(100vh - 52px); }
                   cursor: pointer; font: inherit; }
 .buttons button:hover { background: var(--button-hover); }
 .row { margin: 4px 0 6px; }
-.row label { display: flex; gap: 6px; align-items: center; font-weight: 700; }
-.row .swatch { width: 10px; height: 10px; border-radius: 2px; border: 1px solid; flex: none; }
-.row .swatch.off { background: transparent !important; }
-.row .value { font-family: monospace; font-size: 11px; padding-left: 16px; white-space: pre; }
+.row-head { display: flex; align-items: center; justify-content: space-between; gap: 4px; }
+.row label { display: flex; gap: 6px; align-items: center; font-weight: 700; min-width: 0; }
+.row label span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.row input[type=checkbox] { margin: 0; width: 13px; height: 13px; flex: none; cursor: pointer; }
+.row .del { border: none; background: transparent; color: var(--muted); cursor: pointer;
+            font-size: 15px; line-height: 1; padding: 0 3px; }
+.row .del:hover { color: var(--text); }
+.row .value { font-family: monospace; font-size: 11px; padding-left: 19px; white-space: pre; }
+.addbar { display: flex; gap: 3px; margin-top: 6px; }
+.addbar button, .settings button { flex: 1; min-width: 0; padding: 3px 2px; font: inherit;
+  font-size: 12px; border: 1px solid var(--border); border-radius: 3px;
+  background: var(--button); color: var(--text); cursor: pointer; }
+.addbar button:hover, .settings button:hover { background: var(--button-hover); }
+.settings .setting { display: flex; align-items: center; justify-content: space-between;
+                     gap: 6px; margin: 4px 0; }
+.settings select, .settings input { font: inherit; font-size: 12px; max-width: 110px;
+  background: var(--card); color: var(--text); border: 1px solid var(--border);
+  border-radius: 3px; padding: 2px; }
+.settings input[type=number] { width: 70px; }
+.settings > button { width: 100%; margin-top: 4px; }
+.label-dialog { border: 1px solid var(--border); border-radius: 6px; background: var(--card);
+                color: var(--text); padding: 14px; min-width: 300px; }
+.label-dialog::backdrop { background: rgba(0, 0, 0, 0.3); }
+.label-dialog input { width: 100%; font: inherit; padding: 4px; margin: 8px 0 4px;
+                      background: var(--card); color: var(--text);
+                      border: 1px solid var(--border); border-radius: 3px; }
+.dlg-title { font-weight: 700; }
+.dlg-hint { color: var(--muted); font-size: 12px; }
+.dlg-buttons { display: flex; justify-content: flex-end; gap: 6px; margin-top: 10px; }
+.dlg-buttons button { padding: 4px 12px; font: inherit; border: 1px solid var(--border);
+  border-radius: 3px; background: var(--button); color: var(--text); cursor: pointer; }
 .none { color: var(--muted); font-style: italic; }
 .inline-toggle { color: var(--muted); display: flex; gap: 6px; align-items: center;
                  margin-top: 6px; }
